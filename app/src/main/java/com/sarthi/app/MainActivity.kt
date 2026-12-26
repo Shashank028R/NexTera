@@ -26,11 +26,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sarthi.app.access.SarthiAccessibilityService
 import com.sarthi.app.data.EncryptedApiKeyStore
 import com.sarthi.app.gemini.GeminiRestClient
+import com.sarthi.app.gemini.LiveProtocol
 import com.sarthi.app.ui.HomeScreen
 import com.sarthi.app.ui.MainViewModel
+import com.sarthi.app.ui.ModelSettings
 import com.sarthi.app.ui.SarthiScreen
 import com.sarthi.app.ui.SarthiTheme
 import com.sarthi.app.ui.SettingsScreen
+import com.sarthi.app.voice.VoiceForegroundService
+import com.sarthi.app.voice.VoiceSessionManager
 
 class MainActivity : ComponentActivity() {
 
@@ -40,16 +44,23 @@ class MainActivity : ComponentActivity() {
             apiKeyStore = EncryptedApiKeyStore.create(applicationContext),
             geminiRestClient = GeminiRestClient(),
             loadModelConfig = {
-                val primary = modelPrefs.getString("planner_model", GeminiRestClient.DEFAULT_PLANNER_MODEL)
-                    ?: GeminiRestClient.DEFAULT_PLANNER_MODEL
-                val fallback = modelPrefs.getString("fallback_model", GeminiRestClient.FALLBACK_PLANNER_MODEL)
-                    ?: GeminiRestClient.FALLBACK_PLANNER_MODEL
-                primary to fallback
+                ModelSettings(
+                    plannerModel = modelPrefs.getString("planner_model", GeminiRestClient.DEFAULT_PLANNER_MODEL)
+                        ?: GeminiRestClient.DEFAULT_PLANNER_MODEL,
+                    fallbackModel = modelPrefs.getString("fallback_model", GeminiRestClient.FALLBACK_PLANNER_MODEL)
+                        ?: GeminiRestClient.FALLBACK_PLANNER_MODEL,
+                    liveModel = modelPrefs.getString("live_model", LiveProtocol.DEFAULT_LIVE_MODEL)
+                        ?: LiveProtocol.DEFAULT_LIVE_MODEL,
+                    liveVoiceName = modelPrefs.getString("live_voice_name", LiveProtocol.DEFAULT_VOICE_NAME)
+                        ?: LiveProtocol.DEFAULT_VOICE_NAME,
+                )
             },
-            saveModelConfig = { primary, fallback ->
+            saveModelConfig = { settings ->
                 modelPrefs.edit()
-                    .putString("planner_model", primary)
-                    .putString("fallback_model", fallback)
+                    .putString("planner_model", settings.plannerModel)
+                    .putString("fallback_model", settings.fallbackModel)
+                    .putString("live_model", settings.liveModel)
+                    .putString("live_voice_name", settings.liveVoiceName)
                     .apply()
             },
             logEvent = { message -> Log.i(TAG, message) },
@@ -64,6 +75,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             SarthiTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                val voiceState by VoiceSessionManager.uiState.collectAsStateWithLifecycle()
                 val serviceConnected by SarthiAccessibilityService.isConnected.collectAsStateWithLifecycle()
                 var enabledInSettings by remember {
                     mutableStateOf(SarthiAccessibilityService.isEnabledInSettings(this))
@@ -82,6 +94,22 @@ class MainActivity : ComponentActivity() {
                     notificationsGranted = granted
                     if (granted) {
                         SarthiAccessibilityService.refreshOverlayNotification()
+                    }
+                }
+                val voicePermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestMultiplePermissions(),
+                ) { permissions ->
+                    val micGranted = permissions[Manifest.permission.RECORD_AUDIO] == true ||
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                    if (permissions[Manifest.permission.POST_NOTIFICATIONS] == true) {
+                        notificationsGranted = true
+                        SarthiAccessibilityService.refreshOverlayNotification()
+                    }
+                    if (micGranted) {
+                        VoiceForegroundService.start(this)
+                    } else {
+                        Log.w(TAG, "RECORD_AUDIO permission denied")
                     }
                 }
                 val lifecycleOwner = LocalLifecycleOwner.current
@@ -109,9 +137,30 @@ class MainActivity : ComponentActivity() {
                         hasSavedKey = uiState.hasSavedKey,
                         isAccessibilityEnabled = serviceConnected || enabledInSettings,
                         notificationsGranted = notificationsGranted,
+                        voiceState = voiceState,
                         taskInput = uiState.taskInput,
                         userReplyInput = uiState.userReplyInput,
                         taskState = uiState.taskState,
+                        onStartVoice = {
+                            val micGranted = ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.RECORD_AUDIO,
+                            ) == PackageManager.PERMISSION_GRANTED
+                            val notifGranted = ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (micGranted && notifGranted) {
+                                VoiceForegroundService.start(this)
+                            } else {
+                                val perms = buildList {
+                                    if (!micGranted) add(Manifest.permission.RECORD_AUDIO)
+                                    if (!notifGranted) add(Manifest.permission.POST_NOTIFICATIONS)
+                                }.toTypedArray()
+                                voicePermissionLauncher.launch(perms)
+                            }
+                        },
+                        onStopVoice = { VoiceForegroundService.stop(this) },
                         onTaskInputChanged = viewModel::onTaskInputChanged,
                         onUserReplyInputChanged = viewModel::onUserReplyInputChanged,
                         onRunTask = viewModel::runTask,
@@ -135,6 +184,8 @@ class MainActivity : ComponentActivity() {
                         onClearKey = viewModel::clearApiKey,
                         onPlannerModelChanged = viewModel::onPlannerModelChanged,
                         onFallbackModelChanged = viewModel::onFallbackModelChanged,
+                        onLiveModelChanged = viewModel::onLiveModelChanged,
+                        onLiveVoiceNameChanged = viewModel::onLiveVoiceNameChanged,
                         onSaveModels = viewModel::saveModels,
                         onBack = viewModel::navigateHome,
                     )

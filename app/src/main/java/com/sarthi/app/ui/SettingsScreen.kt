@@ -43,6 +43,8 @@ fun SettingsScreen(
     onClearKey: () -> Unit,
     onPlannerModelChanged: (String) -> Unit,
     onFallbackModelChanged: (String) -> Unit,
+    onLiveModelChanged: (String) -> Unit,
+    onLiveVoiceNameChanged: (String) -> Unit,
     onSaveModels: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -235,6 +237,33 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    OutlinedTextField(
+                        value = uiState.liveModel,
+                        onValueChange = onLiveModelChanged,
+                        label = { Text("Live voice model (WebSocket)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = uiState.liveVoiceName,
+                        onValueChange = onLiveVoiceNameChanged,
+                        label = { Text("Live voice name (API studio voice)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (preset in listOf("Charon", "Orus", "Algenib", "Kore")) {
+                            OutlinedButton(
+                                onClick = { onLiveVoiceNameChanged(preset) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(preset, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

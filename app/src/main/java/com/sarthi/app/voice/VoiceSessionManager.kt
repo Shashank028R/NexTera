@@ -1,0 +1,457 @@
+package com.sarthi.app.voice
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.util.Log
+import com.sarthi.app.access.SarthiAccessibilityService
+import com.sarthi.app.agent.TaskRunner
+import com.sarthi.app.agent.TaskStatus
+import com.sarthi.app.agent.TaskUiState
+import com.sarthi.app.data.EncryptedApiKeyStore
+import com.sarthi.app.gemini.GeminiRestClient
+import com.sarthi.app.gemini.GeminiToolCall
+import com.sarthi.app.gemini.LiveClient
+import com.sarthi.app.gemini.LiveConnectionState
+import com.sarthi.app.gemini.LiveProtocol
+import com.sarthi.app.gemini.LiveServerEvent
+import com.sarthi.app.gemini.LiveToolResponse
+import com.sarthi.app.safety.ActionResult
+import com.sarthi.app.safety.AgentAction
+import com.sarthi.app.safety.KillSwitchController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.util.concurrent.CopyOnWriteArraySet
+
+data class VoiceTranscriptEntry(
+    val speaker: String,
+    val text: String,
+)
+
+data class VoiceUiState(
+    val isRunning: Boolean = false,
+    val connectionState: LiveConnectionState = LiveConnectionState.DISCONNECTED,
+    val hasResumptionHandle: Boolean = false,
+    val activeModel: String = LiveProtocol.DEFAULT_LIVE_MODEL,
+    val lastUserTranscript: String = "",
+    val lastModelTranscript: String = "",
+    val errorMessage: String? = null,
+    val transcriptLog: List<VoiceTranscriptEntry> = emptyList(),
+)
+
+/**
+ * Coordinates Gemini Live WebSocket, full-duplex mic/speaker audio, network reconnects,
+ * and asynchronous TaskRunner execution with progress reporting.
+ *
+ * Voice input can NEVER satisfy a SafetyGate confirmation card.
+ */
+object VoiceSessionManager {
+    private const val TAG = "Sarthi"
+    private const val MAX_TRANSCRIPT_ENTRIES = 40
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _uiState = MutableStateFlow(VoiceUiState())
+    val uiState: StateFlow<VoiceUiState> = _uiState.asStateFlow()
+
+    private val cancelledToolIds = CopyOnWriteArraySet<String>()
+
+    @Volatile
+    private var liveClient: LiveClient? = null
+
+    @Volatile
+    private var audioEngine: LiveAudioEngine? = null
+
+    @Volatile
+    private var eventJob: Job? = null
+
+    @Volatile
+    private var stateJob: Job? = null
+
+    @Volatile
+    private var resumptionJob: Job? = null
+
+    @Volatile
+    private var confirmNoticeJob: Job? = null
+
+    @Volatile
+    private var activeTaskJob: Job? = null
+
+    @Volatile
+    private var lastTaskState: TaskUiState = TaskUiState()
+
+    @Volatile
+    private var connectivityManager: ConnectivityManager? = null
+
+    @Volatile
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var appContext: Context? = null
+
+    private val fallbackKillSwitch = KillSwitchController()
+    private val userTranscriptBuffer = StringBuilder()
+    private val modelTranscriptBuffer = StringBuilder()
+
+    fun start(context: Context): Boolean {
+        if (_uiState.value.isRunning) return true
+        val appCtx = context.applicationContext
+        appContext = appCtx
+
+        val apiKey = EncryptedApiKeyStore.create(appCtx).loadKey().orEmpty()
+        if (apiKey.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    isRunning = false,
+                    connectionState = LiveConnectionState.ERROR,
+                    errorMessage = "API key is missing. Add it in API Key Settings.",
+                )
+            }
+            return false
+        }
+
+        val prefs = appCtx.getSharedPreferences("nextera_model_prefs", Context.MODE_PRIVATE)
+        val liveModel = prefs.getString("live_model", LiveProtocol.DEFAULT_LIVE_MODEL)
+            ?.trim().orEmpty().ifEmpty { LiveProtocol.DEFAULT_LIVE_MODEL }
+        val voiceName = prefs.getString("live_voice_name", LiveProtocol.DEFAULT_VOICE_NAME)
+            ?.trim().orEmpty().ifEmpty { LiveProtocol.DEFAULT_VOICE_NAME }
+
+        userTranscriptBuffer.clear()
+        modelTranscriptBuffer.clear()
+        cancelledToolIds.clear()
+
+        val client = LiveClient(logEvent = { Log.i(TAG, it) })
+        val engine = LiveAudioEngine(appCtx) { base64Chunk ->
+            client.sendAudioChunk(base64Chunk)
+        }
+
+        if (!engine.start()) {
+            _uiState.update {
+                it.copy(
+                    isRunning = false,
+                    connectionState = LiveConnectionState.ERROR,
+                    errorMessage = "Could not start microphone or audio playback. Check RECORD_AUDIO permission.",
+                )
+            }
+            return false
+        }
+
+        liveClient = client
+        audioEngine = engine
+        _uiState.value = VoiceUiState(
+            isRunning = true,
+            connectionState = LiveConnectionState.CONNECTING,
+            activeModel = liveModel,
+        )
+
+        stateJob = scope.launch {
+            client.connectionState.collect { connState ->
+                _uiState.update { it.copy(connectionState = connState) }
+            }
+        }
+        resumptionJob = scope.launch {
+            client.hasResumptionHandle.collect { hasHandle ->
+                _uiState.update { it.copy(hasResumptionHandle = hasHandle) }
+            }
+        }
+        eventJob = scope.launch {
+            client.events.collect { event ->
+                handleLiveEvent(event, client, engine)
+            }
+        }
+        confirmNoticeJob = scope.launch {
+            SarthiAccessibilityService.pendingConfirmNotice.collect { notice ->
+                if (!notice.isNullOrBlank()) {
+                    client.sendTextUpdate("[Confirmation needed] $notice. Please tap Allow or Deny on the screen.")
+                }
+            }
+        }
+
+        registerNetworkCallback(appCtx, client)
+        client.start(apiKey = apiKey, model = liveModel, voiceName = voiceName)
+        Log.i(TAG, "VoiceSessionManager started (model=$liveModel, voice=$voiceName)")
+        return true
+    }
+
+    fun stop() {
+        unregisterNetworkCallback()
+        eventJob?.cancel()
+        eventJob = null
+        stateJob?.cancel()
+        stateJob = null
+        resumptionJob?.cancel()
+        resumptionJob = null
+        confirmNoticeJob?.cancel()
+        confirmNoticeJob = null
+        audioEngine?.stop()
+        audioEngine = null
+        liveClient?.stop()
+        liveClient = null
+        flushTranscriptBuffers()
+        _uiState.update {
+            it.copy(
+                isRunning = false,
+                connectionState = LiveConnectionState.DISCONNECTED,
+                hasResumptionHandle = false,
+            )
+        }
+        Log.i(TAG, "VoiceSessionManager stopped")
+    }
+
+    private fun handleLiveEvent(
+        event: LiveServerEvent,
+        client: LiveClient,
+        engine: LiveAudioEngine,
+    ) {
+        when (event) {
+            is LiveServerEvent.AudioChunk -> {
+                engine.playPcm24kBase64(event.base64Data)
+            }
+
+            LiveServerEvent.Interrupted -> {
+                engine.flushPlayback()
+                flushTranscriptBuffers()
+            }
+
+            LiveServerEvent.TurnComplete -> {
+                flushTranscriptBuffers()
+            }
+
+            is LiveServerEvent.InputTranscript -> {
+                userTranscriptBuffer.append(event.text)
+                _uiState.update { it.copy(lastUserTranscript = userTranscriptBuffer.toString().trim()) }
+            }
+
+            is LiveServerEvent.OutputTranscript -> {
+                modelTranscriptBuffer.append(event.text)
+                _uiState.update { it.copy(lastModelTranscript = modelTranscriptBuffer.toString().trim()) }
+            }
+
+            is LiveServerEvent.ToolCallCancellation -> {
+                cancelledToolIds.addAll(event.ids)
+            }
+
+            is LiveServerEvent.ToolCall -> {
+                scope.launch {
+                    handleToolCalls(event.calls, client)
+                }
+            }
+
+            else -> Unit
+        }
+    }
+
+    private suspend fun handleToolCalls(calls: List<GeminiToolCall>, client: LiveClient) {
+        val responses = mutableListOf<LiveToolResponse>()
+        for (call in calls) {
+            if (!call.id.isNullOrBlank() && cancelledToolIds.remove(call.id)) {
+                responses.add(
+                    LiveToolResponse(
+                        id = call.id,
+                        name = call.name,
+                        response = buildJsonObject { put("status", "cancelled") },
+                    ),
+                )
+                continue
+            }
+
+            Log.i(TAG, "Live tool call: ${call.name}")
+            val respObj = when (call.name) {
+                "start_task" -> {
+                    val goal = call.args["goal"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (goal.isEmpty()) {
+                        buildJsonObject {
+                            put("status", "error")
+                            put("message", "goal is required")
+                        }
+                    } else {
+                        startAsyncTask(goal, client)
+                    }
+                }
+
+                "stop_task" -> {
+                    SarthiAccessibilityService.triggerKillSwitch()
+                    fallbackKillSwitch.triggerStop()
+                    activeTaskJob?.cancel()
+                    activeTaskJob = null
+                    buildJsonObject {
+                        put("status", "stopped")
+                        put("message", "All active tasks stopped.")
+                    }
+                }
+
+                "task_status" -> {
+                    val ts = lastTaskState
+                    buildJsonObject {
+                        put("status", ts.status.name.lowercase())
+                        put("step", ts.currentStep)
+                        put("summary", ts.summary.orEmpty())
+                        put("latest_log", ts.logs.lastOrNull()?.message.orEmpty())
+                    }
+                }
+
+                "open_app" -> {
+                    val appName = call.args["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.OpenApp(appName)))
+                }
+
+                "back" -> toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.Back))
+                "home" -> toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.Home))
+                else -> buildJsonObject {
+                    put("status", "error")
+                    put("message", "Unknown tool: ${call.name}")
+                }
+            }
+
+            responses.add(LiveToolResponse(id = call.id, name = call.name, response = respObj))
+        }
+        client.sendToolResponses(responses)
+    }
+
+    private fun startAsyncTask(goal: String, client: LiveClient) = buildJsonObject {
+        val ctx = appContext
+        if (ctx == null) {
+            put("status", "error")
+            put("message", "App context unavailable.")
+            return@buildJsonObject
+        }
+        val apiKey = EncryptedApiKeyStore.create(ctx).loadKey().orEmpty()
+        if (apiKey.isBlank()) {
+            put("status", "error")
+            put("message", "API key not set.")
+            return@buildJsonObject
+        }
+        if (activeTaskJob?.isActive == true) {
+            put("status", "busy")
+            put("message", "Another task is already running. Say stop first or wait for it to finish.")
+            return@buildJsonObject
+        }
+
+        val prefs = ctx.getSharedPreferences("nextera_model_prefs", Context.MODE_PRIVATE)
+        val primary = prefs.getString("planner_model", GeminiRestClient.DEFAULT_PLANNER_MODEL)
+            ?: GeminiRestClient.DEFAULT_PLANNER_MODEL
+        val fallback = prefs.getString("fallback_model", GeminiRestClient.FALLBACK_PLANNER_MODEL)
+            ?: GeminiRestClient.FALLBACK_PLANNER_MODEL
+
+        val killSwitch = SarthiAccessibilityService.getKillSwitchController() ?: fallbackKillSwitch
+        var lastNotifiedMessage: String? = null
+
+        val runner = TaskRunner(
+            geminiClient = GeminiRestClient(),
+            executeAction = { action -> SarthiAccessibilityService.executeAction(action) },
+            killSwitch = killSwitch,
+            primaryModel = primary,
+            fallbackModel = fallback,
+            askUserHandler = { question ->
+                client.sendTextUpdate("[Needs user answer] $question")
+                null // Voice does not bypass on-screen input; user can answer in text mode if needed.
+            },
+            logEvent = { Log.i(TAG, it) },
+            onStateUpdate = { state ->
+                lastTaskState = state
+                val latest = state.logs.lastOrNull()?.message
+                val update = when {
+                    state.status == TaskStatus.DONE -> "[Task done] ${state.summary ?: "Done."}"
+                    state.status == TaskStatus.STOPPED -> "[Task stopped] ${state.summary ?: "Stopped."}"
+                    state.status == TaskStatus.ERROR -> "[Task error] ${state.summary ?: "Failed."}"
+                    latest != null && latest.startsWith("BLOCKED:") -> "[Blocked] $latest"
+                    latest != null && latest.startsWith("DENIED:") -> "[Denied] $latest"
+                    else -> null // Do NOT narrate intermediate steps.
+                }
+                if (update != null && update != lastNotifiedMessage) {
+                    lastNotifiedMessage = update
+                    client.sendTextUpdate(update)
+                }
+            },
+        )
+
+        activeTaskJob = scope.launch {
+            killSwitch.registerJob(coroutineContext[Job]!!)
+            runner.runTask(apiKey = apiKey, goal = goal)
+        }
+
+        put("status", "started")
+        put("goal", goal)
+        put("message", "Task started asynchronously. You will receive progress updates.")
+    }
+
+    private fun toActionResponse(result: ActionResult) = buildJsonObject {
+        when (result) {
+            is ActionResult.Success -> {
+                put("status", "ok")
+                put("message", result.message)
+            }
+
+            is ActionResult.Blocked -> {
+                put("status", "blocked")
+                put("reason", result.reason)
+            }
+
+            is ActionResult.Denied -> {
+                put("status", "denied")
+                put("reason", result.reason)
+            }
+
+            is ActionResult.Cancelled -> {
+                put("status", "cancelled")
+                put("reason", result.reason)
+            }
+
+            is ActionResult.Error -> {
+                put("status", "error")
+                put("message", result.message)
+            }
+        }
+    }
+
+    private fun flushTranscriptBuffers() {
+        val userText = userTranscriptBuffer.toString().trim()
+        val modelText = modelTranscriptBuffer.toString().trim()
+        userTranscriptBuffer.clear()
+        modelTranscriptBuffer.clear()
+
+        if (userText.isEmpty() && modelText.isEmpty()) return
+        _uiState.update { state ->
+            val updated = state.transcriptLog.toMutableList()
+            if (userText.isNotEmpty()) updated.add(VoiceTranscriptEntry("You", userText))
+            if (modelText.isNotEmpty()) updated.add(VoiceTranscriptEntry("NexTera", modelText))
+            state.copy(
+                transcriptLog = updated.takeLast(MAX_TRANSCRIPT_ENTRIES),
+                lastUserTranscript = "",
+                lastModelTranscript = "",
+            )
+        }
+    }
+
+    private fun registerNetworkCallback(context: Context, client: LiveClient) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                client.onNetworkAvailable()
+            }
+        }
+        connectivityManager = cm
+        networkCallback = callback
+        runCatching { cm.registerDefaultNetworkCallback(callback) }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cm = connectivityManager
+        val cb = networkCallback
+        if (cm != null && cb != null) {
+            runCatching { cm.unregisterNetworkCallback(cb) }
+        }
+        connectivityManager = null
+        networkCallback = null
+    }
+}

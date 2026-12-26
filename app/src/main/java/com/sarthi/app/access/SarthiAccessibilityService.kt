@@ -67,11 +67,16 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             safetyGate = safetyGate,
             killSwitch = killSwitch,
             confirmationHandler = { confirm ->
-                overlayManager.requestConfirmation(
-                    appLabel = confirm.appLabel,
-                    actionSummary = confirm.actionSummary,
-                    reason = confirm.reason,
-                )
+                _pendingConfirmNotice.value = "${confirm.appLabel}: ${confirm.actionSummary}"
+                try {
+                    overlayManager.requestConfirmation(
+                        appLabel = confirm.appLabel,
+                        actionSummary = confirm.actionSummary,
+                        reason = confirm.reason,
+                    )
+                } finally {
+                    _pendingConfirmNotice.value = null
+                }
             },
             logEvent = { message -> Log.i(TAG, message) },
         )
@@ -603,6 +608,9 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
 
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+        private val _pendingConfirmNotice = MutableStateFlow<String?>(null)
+        val pendingConfirmNotice: StateFlow<String?> = _pendingConfirmNotice.asStateFlow()
 
         fun dumpScreenJson(): String? = instance?.captureScreenJson()
 

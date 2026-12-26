@@ -33,6 +33,8 @@ import androidx.compose.ui.unit.dp
 import com.sarthi.app.agent.StepLogKind
 import com.sarthi.app.agent.TaskStatus
 import com.sarthi.app.agent.TaskUiState
+import com.sarthi.app.gemini.LiveConnectionState
+import com.sarthi.app.voice.VoiceUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -40,9 +42,12 @@ fun HomeScreen(
     hasSavedKey: Boolean,
     isAccessibilityEnabled: Boolean,
     notificationsGranted: Boolean,
+    voiceState: VoiceUiState,
     taskInput: String,
     userReplyInput: String,
     taskState: TaskUiState,
+    onStartVoice: () -> Unit,
+    onStopVoice: () -> Unit,
     onTaskInputChanged: (String) -> Unit,
     onUserReplyInputChanged: (String) -> Unit,
     onRunTask: () -> Unit,
@@ -164,6 +169,93 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("Manage Accessibility Settings")
+                }
+            }
+
+            // Live voice card
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (voiceState.connectionState == LiveConnectionState.CONNECTED) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Live voice (Hindi / English)", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = voiceState.connectionState.name +
+                                if (voiceState.hasResumptionHandle) " • Resumable" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = onStartVoice,
+                            enabled = !voiceState.isRunning && hasSavedKey,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Start Voice")
+                        }
+                        Button(
+                            onClick = onStopVoice,
+                            enabled = voiceState.isRunning,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Stop Voice")
+                        }
+                    }
+                    voiceState.errorMessage?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (voiceState.lastUserTranscript.isNotBlank()) {
+                        Text("You: ${voiceState.lastUserTranscript}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (voiceState.lastModelTranscript.isNotBlank()) {
+                        Text(
+                            "NexTera: ${voiceState.lastModelTranscript}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (voiceState.transcriptLog.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 140.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            voiceState.transcriptLog.takeLast(6).forEach { entry ->
+                                Text(
+                                    text = "${entry.speaker}: ${entry.text}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Model: ${voiceState.activeModel} • Voice \"yes\" never approves safety cards.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 

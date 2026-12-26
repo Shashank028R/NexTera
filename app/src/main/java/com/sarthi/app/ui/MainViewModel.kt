@@ -10,6 +10,7 @@ import com.sarthi.app.agent.TaskUiState
 import com.sarthi.app.data.ApiKeyStore
 import com.sarthi.app.gemini.GeminiRestClient
 import com.sarthi.app.gemini.KeyTestResult
+import com.sarthi.app.gemini.LiveProtocol
 import com.sarthi.app.safety.KillSwitchController
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -40,16 +41,23 @@ data class MainUiState(
     val userReplyInput: String = "",
     val plannerModel: String = GeminiRestClient.DEFAULT_PLANNER_MODEL,
     val fallbackModel: String = GeminiRestClient.FALLBACK_PLANNER_MODEL,
+    val liveModel: String = LiveProtocol.DEFAULT_LIVE_MODEL,
+    val liveVoiceName: String = LiveProtocol.DEFAULT_VOICE_NAME,
     val taskState: TaskUiState = TaskUiState(),
+)
+
+data class ModelSettings(
+    val plannerModel: String = GeminiRestClient.DEFAULT_PLANNER_MODEL,
+    val fallbackModel: String = GeminiRestClient.FALLBACK_PLANNER_MODEL,
+    val liveModel: String = LiveProtocol.DEFAULT_LIVE_MODEL,
+    val liveVoiceName: String = LiveProtocol.DEFAULT_VOICE_NAME,
 )
 
 class MainViewModel(
     private val apiKeyStore: ApiKeyStore,
     private val geminiRestClient: GeminiRestClient,
-    private val loadModelConfig: () -> Pair<String, String> = {
-        GeminiRestClient.DEFAULT_PLANNER_MODEL to GeminiRestClient.FALLBACK_PLANNER_MODEL
-    },
-    private val saveModelConfig: (String, String) -> Unit = { _, _ -> },
+    private val loadModelConfig: () -> ModelSettings = { ModelSettings() },
+    private val saveModelConfig: (ModelSettings) -> Unit = { },
     private val logEvent: (String) -> Unit = {},
 ) : ViewModel() {
 
@@ -57,9 +65,11 @@ class MainViewModel(
     private val _uiState = MutableStateFlow(
         MainUiState(
             hasSavedKey = apiKeyStore.hasKey(),
-            plannerModel = initialModels.first,
-            fallbackModel = initialModels.second,
-            taskState = TaskUiState(activeModel = initialModels.first),
+            plannerModel = initialModels.plannerModel,
+            fallbackModel = initialModels.fallbackModel,
+            liveModel = initialModels.liveModel,
+            liveVoiceName = initialModels.liveVoiceName,
+            taskState = TaskUiState(activeModel = initialModels.plannerModel),
         ),
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -92,21 +102,33 @@ class MainViewModel(
         _uiState.update { it.copy(fallbackModel = value) }
     }
 
+    fun onLiveModelChanged(value: String) {
+        _uiState.update { it.copy(liveModel = value) }
+    }
+
+    fun onLiveVoiceNameChanged(value: String) {
+        _uiState.update { it.copy(liveVoiceName = value) }
+    }
+
     fun saveModels() {
         val primary = _uiState.value.plannerModel.trim().ifEmpty { GeminiRestClient.DEFAULT_PLANNER_MODEL }
         val fallback = _uiState.value.fallbackModel.trim().ifEmpty { GeminiRestClient.FALLBACK_PLANNER_MODEL }
-        saveModelConfig(primary, fallback)
-        logEvent("Models updated: primary=$primary fallback=$fallback")
+        val live = _uiState.value.liveModel.trim().ifEmpty { LiveProtocol.DEFAULT_LIVE_MODEL }
+        val voice = _uiState.value.liveVoiceName.trim().ifEmpty { LiveProtocol.DEFAULT_VOICE_NAME }
+        saveModelConfig(ModelSettings(primary, fallback, live, voice))
+        logEvent("Models updated: primary=$primary fallback=$fallback live=$live voice=$voice")
         _uiState.update {
             it.copy(
                 plannerModel = primary,
                 fallbackModel = fallback,
+                liveModel = live,
+                liveVoiceName = voice,
                 taskState = if (it.taskState.status == TaskStatus.IDLE) {
                     it.taskState.copy(activeModel = primary)
                 } else {
                     it.taskState
                 },
-                statusBanner = KeyStatusBanner.Info("Model settings saved ($primary / fallback $fallback)."),
+                statusBanner = KeyStatusBanner.Info("Model settings saved ($primary / $fallback / $live • voice: $voice)."),
             )
         }
     }
@@ -301,8 +323,8 @@ class MainViewModel(
     class Factory(
         private val apiKeyStore: ApiKeyStore,
         private val geminiRestClient: GeminiRestClient,
-        private val loadModelConfig: () -> Pair<String, String>,
-        private val saveModelConfig: (String, String) -> Unit,
+        private val loadModelConfig: () -> ModelSettings,
+        private val saveModelConfig: (ModelSettings) -> Unit,
         private val logEvent: (String) -> Unit,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
