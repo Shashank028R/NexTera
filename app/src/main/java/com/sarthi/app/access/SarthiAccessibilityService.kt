@@ -431,6 +431,9 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
         if (decision is SafetyDecision.Confirm) {
             return ActionResult.Blocked(decision.reason)
         }
+        if (hasVisiblePasswordField(rootInActiveWindow)) {
+            return ActionResult.Blocked("Screen capture paused: password field visible on screen.")
+        }
 
         val now = System.currentTimeMillis()
         val elapsed = now - lastScreenshotAtMs
@@ -823,7 +826,7 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
         val children = if (depth < MAX_TREE_DEPTH) {
             buildList {
                 for (i in 0 until node.childCount) {
-                    val child = node.getChild(i) ?: continue
+                    val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
                     add(convertNodeWithRefs(child, depth + 1, rawRefsByTag, nextTag))
                 }
             }
@@ -844,6 +847,27 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             children = children,
             refTag = tag,
         )
+    }
+
+    private fun hasVisiblePasswordField(root: AccessibilityNodeInfo?, maxDepth: Int = 10): Boolean {
+        if (root == null) return false
+        val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        stack.addLast(root to 0)
+        while (stack.isNotEmpty()) {
+            val (current, depth) = stack.removeLast()
+            val visible = runCatching { current.isVisibleToUser }.getOrDefault(false)
+            if (visible && runCatching { current.isPassword }.getOrDefault(false)) {
+                return true
+            }
+            if (depth < maxDepth) {
+                val count = runCatching { current.childCount }.getOrDefault(0)
+                for (i in count - 1 downTo 0) {
+                    val child = runCatching { current.getChild(i) }.getOrNull() ?: continue
+                    stack.addLast(child to depth + 1)
+                }
+            }
+        }
+        return false
     }
 
     private fun collectDescendantLabels(node: AccessibilityNodeInfo, maxDepth: Int, maxChars: Int): String {

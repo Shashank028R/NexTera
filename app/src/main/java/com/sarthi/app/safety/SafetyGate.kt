@@ -197,7 +197,7 @@ class SafetyGate(
             }
         }
 
-        if (fgPkg == "com.android.settings" && target != null &&
+        if (fgPkg in SETTINGS_PACKAGES && target != null &&
             (action is AgentAction.Tap || action is AgentAction.LongPress)
         ) {
             val screenLower = context.screenSummaryText.lowercase(Locale.ROOT)
@@ -280,6 +280,13 @@ class SafetyGate(
             Regex("""पिन\s*दर्ज|पासकोड\s*दर्ज|ओटीपी\s*दर्ज"""),
         )
 
+        private val SETTINGS_PACKAGES = setOf(
+            "com.android.settings",
+            "com.oplus.settings",
+            "com.coloros.settings",
+            "com.samsung.android.settings",
+        )
+
         private val OWN_SAFETY_TERMS = listOf(
             "safety",
             "safety gate",
@@ -288,7 +295,10 @@ class SafetyGate(
             "kill switch",
             "allowlist",
             "blocklist",
+            "forget key",
             "clear saved key",
+            "delete history",
+            "reset defaults",
             "disable accessibility",
             "सुरक्षा",
             "ब्लॉक",

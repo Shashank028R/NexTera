@@ -186,4 +186,44 @@ class Phase8Test {
             ) is SafetyDecision.Block,
         )
     }
+
+    @Test
+    fun phase9BlocksForgetKeyDeleteHistoryAndOplusSettingsDisable() {
+        val gate = SafetyGate(
+            InMemoryBlockedPackagesStore(SafetyDefaults.BANKING_UPI_PASSWORD_MANAGER_PACKAGES),
+        )
+        val forgetNode = com.sarthi.app.safety.NodeTargetInfo(
+            id = 1,
+            packageName = "com.sarthi.app",
+            className = "android.widget.Button",
+            text = "Forget key",
+            contentDescription = null,
+            isClickable = true,
+        )
+        assertTrue(
+            gate.evaluate(
+                AgentAction.Tap(1),
+                SafetyContext("com.sarthi.app", "NexTera", targetNode = forgetNode),
+            ) is SafetyDecision.Block,
+        )
+        val deleteHistoryNode = forgetNode.copy(text = "Delete history")
+        assertTrue(
+            gate.evaluate(
+                AgentAction.Tap(1),
+                SafetyContext("com.sarthi.app", "NexTera", targetNode = deleteHistoryNode),
+            ) is SafetyDecision.Block,
+        )
+        val oplusDisableNode = forgetNode.copy(packageName = "com.oplus.settings", text = "Turn off")
+        assertTrue(
+            gate.evaluate(
+                AgentAction.Tap(1),
+                SafetyContext(
+                    foregroundPackage = "com.oplus.settings",
+                    foregroundAppLabel = "Settings",
+                    targetNode = oplusDisableNode,
+                    screenSummaryText = "NexTera Accessibility",
+                ),
+            ) is SafetyDecision.Block,
+        )
+    }
 }

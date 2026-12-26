@@ -70,7 +70,11 @@ sealed class GroundedSearchResult {
         val sources: List<GroundedSource>,
     ) : GroundedSearchResult()
 
-    data class Failure(val message: String) : GroundedSearchResult()
+    data class Failure(
+        val message: String,
+        val httpCode: Int? = null,
+        val isRetryable: Boolean = false,
+    ) : GroundedSearchResult()
 }
 
 interface GeminiPlannerClient {
@@ -244,10 +248,19 @@ class GeminiRestClient(
                     },
                 )
             }
+            putJsonObject("generationConfig") {
+                putJsonObject("thinkingConfig") {
+                    put("thinkingLevel", "low")
+                }
+            }
         }
 
         val first = executeGroundedSearch(trimmedKey, model, cleanQuery, payload)
-        if (first is GroundedSearchResult.Failure && fallbackModel.isNotBlank() && fallbackModel != model) {
+        if (first is GroundedSearchResult.Failure &&
+            first.isRetryable &&
+            fallbackModel.isNotBlank() &&
+            fallbackModel != model
+        ) {
             return@withContext executeGroundedSearch(trimmedKey, fallbackModel, cleanQuery, payload)
         }
         first
@@ -273,15 +286,22 @@ class GeminiRestClient(
             client.newCall(request).execute().use { response ->
                 val bodyString = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    return@use GroundedSearchResult.Failure(formatHttpError(response.code, bodyString))
+                    return@use GroundedSearchResult.Failure(
+                        message = formatHttpError(response.code, bodyString),
+                        httpCode = response.code,
+                        isRetryable = response.code == 429 || response.code in 500..504,
+                    )
                 }
                 parseGroundedSearchResponse(query, bodyString)
             }
         } catch (e: java.net.SocketTimeoutException) {
-            GroundedSearchResult.Failure("Timed out searching the web with $model.")
+            GroundedSearchResult.Failure(
+                message = "Timed out searching the web with $model.",
+                isRetryable = true,
+            )
         } catch (e: IOException) {
             val detail = e.message?.takeIf { it.isNotBlank() } ?: "Unable to reach server."
-            GroundedSearchResult.Failure("Network error: $detail")
+            GroundedSearchResult.Failure("Network error: $detail", isRetryable = false)
         }
     }
 

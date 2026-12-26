@@ -86,6 +86,7 @@ object VoiceSessionManager {
     private const val MAX_TRANSCRIPT_ENTRIES = 40
     private const val SCREEN_SHARE_INTERVAL_MS = 2_000L
     private const val IDLE_CHECK_INTERVAL_MS = 30_000L
+    private const val SPEECH_ENERGY_THRESHOLD = 0.04f
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _uiState = MutableStateFlow(VoiceUiState())
@@ -119,6 +120,19 @@ object VoiceSessionManager {
 
     @Volatile
     private var lastActivityAtMs: Long = 0L
+
+    // Content-free latency timing markers for Phase 9 audit logs.
+    @Volatile
+    private var lastVoiceEnergyAtMs: Long = 0L
+
+    @Volatile
+    private var turnEndOfSpeechAtMs: Long = 0L
+
+    @Volatile
+    private var turnFirstTranscriptAtMs: Long = 0L
+
+    @Volatile
+    private var turnFirstAudioLogged: Boolean = false
 
     @Volatile
     private var activeTaskJob: Job? = null
@@ -165,12 +179,19 @@ object VoiceSessionManager {
         userTranscriptBuffer.clear()
         modelTranscriptBuffer.clear()
         cancelledToolIds.clear()
+        lastVoiceEnergyAtMs = 0L
+        turnEndOfSpeechAtMs = 0L
+        turnFirstTranscriptAtMs = 0L
+        turnFirstAudioLogged = false
 
         val client = LiveClient(logEvent = { Log.i(TAG, it) })
         val engine = LiveAudioEngine(
             context = appCtx,
             onAudioChunkBase64 = { base64Chunk -> client.sendAudioChunk(base64Chunk) },
             onLevelChanged = { level, isOutput ->
+                if (!isOutput && level >= SPEECH_ENERGY_THRESHOLD) {
+                    lastVoiceEnergyAtMs = System.currentTimeMillis()
+                }
                 _uiState.update { state ->
                     if (isOutput) {
                         state.copy(audioLevel = level, isSpeaking = true, isThinking = false)
@@ -404,6 +425,15 @@ object VoiceSessionManager {
         when (event) {
             is LiveServerEvent.AudioChunk -> {
                 touchActivity()
+                if (!turnFirstAudioLogged) {
+                    turnFirstAudioLogged = true
+                    val now = System.currentTimeMillis()
+                    val eos = turnEndOfSpeechAtMs.takeIf { it > 0L } ?: lastVoiceEnergyAtMs.takeIf { it > 0L }
+                    val ft = turnFirstTranscriptAtMs.takeIf { it > 0L }
+                    val fromEos = eos?.let { "${(now - it).coerceAtLeast(0L)}ms" } ?: "n/a"
+                    val fromFt = ft?.let { "${(now - it).coerceAtLeast(0L)}ms" } ?: "n/a"
+                    Log.i(TAG, "TIMING voice: eos_to_first_audio=$fromEos first_transcript_to_first_audio=$fromFt")
+                }
                 val wasSpeaking = _uiState.value.isSpeaking
                 _uiState.update { it.copy(isSpeaking = true, isThinking = false) }
                 if (!wasSpeaking) syncBottomBar()
@@ -413,18 +443,27 @@ object VoiceSessionManager {
             LiveServerEvent.Interrupted -> {
                 engine.flushPlayback()
                 _uiState.update { it.copy(isSpeaking = false, isThinking = false, audioLevel = 0f) }
+                resetTurnTiming()
                 syncBottomBar()
                 flushTranscriptBuffers()
             }
 
             LiveServerEvent.TurnComplete -> {
                 _uiState.update { it.copy(isSpeaking = false, isThinking = false, audioLevel = 0f) }
+                resetTurnTiming()
                 syncBottomBar()
                 flushTranscriptBuffers()
             }
 
             is LiveServerEvent.InputTranscript -> {
                 touchActivity()
+                if (turnFirstTranscriptAtMs == 0L) {
+                    val now = System.currentTimeMillis()
+                    turnFirstTranscriptAtMs = now
+                    val eos = lastVoiceEnergyAtMs.takeIf { it > 0L } ?: now
+                    turnEndOfSpeechAtMs = eos
+                    Log.i(TAG, "TIMING voice: eos_to_first_transcript=${(now - eos).coerceAtLeast(0L)}ms")
+                }
                 userTranscriptBuffer.append(event.text)
                 _uiState.update {
                     it.copy(
@@ -454,6 +493,12 @@ object VoiceSessionManager {
         }
     }
 
+    private fun resetTurnTiming() {
+        turnEndOfSpeechAtMs = 0L
+        turnFirstTranscriptAtMs = 0L
+        turnFirstAudioLogged = false
+    }
+
     private suspend fun handleToolCalls(calls: List<GeminiToolCall>, client: LiveClient) {
         val responses = mutableListOf<LiveToolResponse>()
         for (call in calls) {
@@ -469,6 +514,7 @@ object VoiceSessionManager {
             }
 
             Log.i(TAG, "Live tool call: ${call.name}")
+            val toolStartMs = System.currentTimeMillis()
             val respObj = when (call.name) {
                 "start_task" -> {
                     val goal = call.args["goal"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -524,13 +570,13 @@ object VoiceSessionManager {
                             put("status", "error")
                             put("message", "query is required")
                         }
-                    } else if (apiKey.isBlank()) {
+                    } else if (ctx == null || apiKey.isBlank()) {
                         buildJsonObject {
                             put("status", "error")
                             put("message", "API key not configured.")
                         }
                     } else {
-                        val prefs = ctx!!.getSharedPreferences("nextera_model_prefs", Context.MODE_PRIVATE)
+                        val prefs = ctx.getSharedPreferences("nextera_model_prefs", Context.MODE_PRIVATE)
                         val primary = prefs.getString("planner_model", GeminiRestClient.DEFAULT_PLANNER_MODEL)
                             ?: GeminiRestClient.DEFAULT_PLANNER_MODEL
                         val fallback = prefs.getString("fallback_model", GeminiRestClient.FALLBACK_PLANNER_MODEL)
@@ -551,9 +597,20 @@ object VoiceSessionManager {
                                 }
                             }
 
-                            is GroundedSearchResult.Failure -> buildJsonObject {
-                                put("status", "error")
-                                put("message", result.message)
+                            is GroundedSearchResult.Failure -> {
+                                // Do not leave the user stuck: fall back immediately to Chrome Google search.
+                                val chromeResult = SarthiAccessibilityService.executeAction(AgentAction.WebSearch(query))
+                                if (chromeResult is ActionResult.Success) {
+                                    buildJsonObject {
+                                        put("status", "fallback_browser")
+                                        put("message", "Live summary unavailable (${result.message}). Opened Google search results in Chrome instead.")
+                                    }
+                                } else {
+                                    buildJsonObject {
+                                        put("status", "error")
+                                        put("message", result.message)
+                                    }
+                                }
                             }
                         }
                     }
@@ -618,9 +675,11 @@ object VoiceSessionManager {
                 }
             }
 
+            Log.i(TAG, "TIMING voice_tool name=${call.name} elapsed=${System.currentTimeMillis() - toolStartMs}ms")
             responses.add(LiveToolResponse(id = call.id, name = call.name, response = respObj))
         }
         client.sendToolResponses(responses)
+        _uiState.update { it.copy(isThinking = false) }
     }
 
     private fun startAsyncTask(goal: String, client: LiveClient) = buildJsonObject {
@@ -647,14 +706,12 @@ object VoiceSessionManager {
             ?: GeminiRestClient.DEFAULT_PLANNER_MODEL
         val fallback = prefs.getString("fallback_model", GeminiRestClient.FALLBACK_PLANNER_MODEL)
             ?: GeminiRestClient.FALLBACK_PLANNER_MODEL
-        val thinking = prefs.getString("thinking_level", GeminiRestClient.DEFAULT_THINKING_LEVEL)
-            ?: GeminiRestClient.DEFAULT_THINKING_LEVEL
 
         val killSwitch = SarthiAccessibilityService.getKillSwitchController() ?: fallbackKillSwitch
         var lastNotifiedMessage: String? = null
-        // Use fast "low" thinking for routine UI action steps; keep user's configured level for SubtaskPlanner.
+        // Use fast "low" thinking for Voice UI action steps AND Voice subtask planning so tasks never stall on startup.
         val stepClient = GeminiRestClient(thinkingLevelOverride = "low")
-        val plannerClient = GeminiRestClient(thinkingLevelOverride = thinking)
+        val plannerClient = GeminiRestClient(thinkingLevelOverride = "low")
         val taskStore = FileTaskStateStore.create(ctx)
         val interruptChecker = AndroidInterruptChecker(
             context = ctx,
@@ -701,8 +758,12 @@ object VoiceSessionManager {
         )
 
         activeTaskJob = scope.launch {
-            killSwitch.registerJob(coroutineContext[Job]!!)
-            runner.runTask(apiKey = apiKey, goal = goal)
+            try {
+                killSwitch.registerJob(coroutineContext[Job]!!)
+                runner.runTask(apiKey = apiKey, goal = goal)
+            } finally {
+                activeTaskJob = null
+            }
         }
 
         put("status", "started")

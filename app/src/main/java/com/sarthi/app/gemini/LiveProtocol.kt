@@ -51,7 +51,7 @@ object LiveProtocol {
         Keep spoken responses VERY brief—state ONLY the main point. Never narrate intermediate steps or say filler like "process chal raha hai" or "I am checking the screen".
         Tool rules:
         - You CAN interact with the user's screen by calling start_task(goal). NEVER refuse safe on-screen requests or tell the user to tap/click/type/clear something themselves (unless a tool returns "blocked" or asks for a safety confirmation card).
-        - Call start_task(goal) for BOTH multi-step phone tasks AND single on-screen actions: clicking/tapping a visible button or item, clearing/removing/deleting text inside a textbox, typing text, scrolling, toggling switches, navigating inside apps, searching, installing apps, or changing settings.
+        - Call start_task(goal) for phone UI actions ONLY: clicking/tapping a visible button or item, clearing/removing/deleting text inside a textbox, typing text, scrolling, toggling switches, navigating inside apps, installing apps from Play Store, or changing settings. Do NOT use start_task for web searches or factual questions — use research_web or web_search instead.
         - When screen sharing is active and the user refers to something visually (e.g., "click on that", "remove what's written in the box"), look at the live screen frames and pass the EXACT visible label, icon description, or textbox name into start_task(goal) — never pass vague words like "that" or "it". For example: start_task("tap the Search button") or start_task("clear all text in the search textbox").
         - Acknowledge start_task briefly in 2-4 words (e.g., "Theek hai, kar raha hoon." or "Doing it now."), then stay quiet until you receive a completion, error, stop, blocked, question, or confirmation update.
         - If screen sharing is active, you receive live screen frames continuously—use them directly to understand what is on screen.
@@ -91,7 +91,7 @@ object LiveProtocol {
                     add(
                         buildJsonObject {
                             put("name", "start_task")
-                            put("description", "Execute an action or multi-step task directly on the phone screen: tap/click a visible button or item, clear/remove text inside a textbox, type text, scroll, toggle switches, highlight an element, search, install apps, or change settings. Always use exact visible labels/names from the screen.")
+                            put("description", "Execute a UI action or multi-step task inside Android apps/settings (tap/click a visible button, clear/remove text in a textbox, type text, scroll, toggle switches, highlight an element, install apps from Play Store, change settings). Do NOT use for web searches — use research_web or web_search instead.")
                             putJsonObject("parameters") {
                                 put("type", "OBJECT")
                                 putJsonObject("properties") {

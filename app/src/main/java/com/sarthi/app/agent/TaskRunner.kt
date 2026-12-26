@@ -306,7 +306,7 @@ class TaskRunner(
                     },
                 )
                 val elapsedMs = System.currentTimeMillis() - callStartMs
-                logEvent("Step $currentStep: model=$activeModel elapsed=${elapsedMs}ms result=${response.javaClass.simpleName}")
+                logEvent("TIMING model_call step=$currentStep model=$activeModel elapsed=${elapsedMs}ms result=${response.javaClass.simpleName}")
                 emit(TaskStatus.RUNNING, StepLogKind.INFO, "← $activeModel (${elapsedMs}ms)")
 
                 if (isStopped()) {
@@ -486,7 +486,10 @@ class TaskRunner(
                             continue
                         }
 
+                        val actionStartMs = System.currentTimeMillis()
                         val result = executeAction(action)
+                        val actionElapsedMs = System.currentTimeMillis() - actionStartMs
+                        logEvent("TIMING action step=$currentStep tool=${primaryCall.name} elapsed=${actionElapsedMs}ms result=${result.javaClass.simpleName}")
                         if (isStopped() || result is ActionResult.Cancelled) {
                             logEvent("Task cancelled by kill switch at step $currentStep")
                             return persistAndFinish(TaskStatus.STOPPED, "Stopped by kill switch.", StepLogKind.SAFETY)
@@ -672,12 +675,15 @@ class TaskRunner(
     }
 
     private suspend fun settleAfterAction() {
+        val startMs = System.currentTimeMillis()
         val waiter = waitForSettle
         if (waiter != null) {
             waiter()
         } else if (settleDelayMs > 0) {
             delay(settleDelayMs)
         }
+        val elapsedMs = System.currentTimeMillis() - startMs
+        logEvent("TIMING ui_settle elapsed=${elapsedMs}ms")
     }
 
     private fun extractForegroundPackage(screenJson: String): String = runCatching {
@@ -726,19 +732,24 @@ class TaskRunner(
 
             if (result is GenerateStepResult.Error &&
                 (result.isTimeout || result.isTransient) &&
-                model == primaryModel &&
-                fallbackModel.isNotBlank() &&
-                fallbackModel != model
+                model == primaryModel
             ) {
-                val reason = if (result.isTimeout) "timed out" else "HTTP ${result.httpCode ?: "error"}"
-                logEvent("$model $reason; retrying once on $fallbackModel")
-                onModelSwitch(
-                    fallbackModel,
-                    "$model $reason. Retrying this step on $fallbackModel…",
-                    0, // Do NOT permanently switch away from the faster primary model.
-                )
-                model = fallbackModel
-                continue
+                val effectiveFallback = when {
+                    fallbackModel.isNotBlank() && fallbackModel != model -> fallbackModel
+                    model != GeminiRestClient.DEFAULT_PLANNER_MODEL -> GeminiRestClient.DEFAULT_PLANNER_MODEL
+                    else -> ""
+                }
+                if (effectiveFallback.isNotEmpty()) {
+                    val reason = if (result.isTimeout) "timed out" else "HTTP ${result.httpCode ?: "error"}"
+                    logEvent("$model $reason; retrying once on $effectiveFallback")
+                    onModelSwitch(
+                        effectiveFallback,
+                        "$model $reason. Retrying this step on $effectiveFallback…",
+                        0, // Do NOT permanently switch away from the primary model.
+                    )
+                    model = effectiveFallback
+                    continue
+                }
             }
 
             if (result !is GenerateStepResult.RateLimited) {
@@ -772,7 +783,12 @@ class TaskRunner(
     }
 
     private suspend fun observeScreen(): String {
-        return when (val read = executeAction(AgentAction.ReadScreen)) {
+        val startMs = System.currentTimeMillis()
+        val read = executeAction(AgentAction.ReadScreen)
+        val elapsedMs = System.currentTimeMillis() - startMs
+        val chars = (read as? ActionResult.Success)?.data?.length ?: 0
+        logEvent("TIMING screen_read elapsed=${elapsedMs}ms chars=$chars")
+        return when (read) {
             is ActionResult.Success -> read.data.orEmpty()
             is ActionResult.Error -> "ERROR: ${read.message}"
             is ActionResult.Blocked -> "ERROR: ${read.reason}"
