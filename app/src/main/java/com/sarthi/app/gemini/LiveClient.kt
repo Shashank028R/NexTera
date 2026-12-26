@@ -275,10 +275,14 @@ class LiveClient(
     }
 
     companion object {
-        fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS) // Keep WebSocket open indefinitely.
-            .pingInterval(20, TimeUnit.SECONDS)
-            .build()
+        private val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS) // Keep WebSocket open indefinitely.
+                .pingInterval(20, TimeUnit.SECONDS)
+                .build()
+        }
+
+        fun defaultOkHttpClient(): OkHttpClient = sharedClient
     }
 }

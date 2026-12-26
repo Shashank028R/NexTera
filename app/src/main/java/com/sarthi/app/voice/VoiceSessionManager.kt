@@ -332,6 +332,7 @@ object VoiceSessionManager {
                 val client = liveClient ?: break
                 when (val result = SarthiAccessibilityService.captureScreenFrameForLive()) {
                     is ActionResult.Success -> {
+                        if (!isActive || !_uiState.value.isRunning || !_uiState.value.isScreenSharing) continue
                         lastBlockedPackage = null
                         val b64 = result.data
                         if (!b64.isNullOrBlank()) {
@@ -667,6 +668,13 @@ object VoiceSessionManager {
                     toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.OpenApp(appName)))
                 }
 
+                "open_settings" -> {
+                    val page = call.args["page"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifEmpty { "home" }
+                    toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.OpenSettings(page)))
+                }
+
+                "recents" -> toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.Recents))
+                "notifications_shade" -> toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.Notifications))
                 "back" -> toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.Back))
                 "home" -> toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.Home))
                 else -> buildJsonObject {

@@ -284,6 +284,7 @@ class LiveAudioEngine(
         private const val TAG = "Sarthi"
         const val INPUT_SAMPLE_RATE_HZ = 16_000
         const val OUTPUT_SAMPLE_RATE_HZ = 24_000
-        private const val CHUNK_BYTES = 3200 // 100 ms of 16 kHz mono 16-bit PCM
+        // 30 ms of 16 kHz mono 16-bit PCM (960 bytes) — cuts mic buffering latency vs 100 ms chunks.
+        const val CHUNK_BYTES = 960
     }
 }

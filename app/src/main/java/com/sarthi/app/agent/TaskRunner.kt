@@ -67,6 +67,31 @@ data class TaskUiState(
 )
 
 /**
+ * Tracks the last screen JSON sent to Gemini so unchanged consecutive screens
+ * send a compact placeholder instead of re-uploading full screen JSON.
+ */
+class ScreenChangeTracker {
+    private var lastHash: Int? = null
+    private var lastLength: Int = -1
+
+    fun formatForTurn(screenJson: String): String {
+        val hash = screenJson.hashCode()
+        val len = screenJson.length
+        return if (lastHash == hash && lastLength == len && len > 0) {
+            UNCHANGED_MARKER
+        } else {
+            lastHash = hash
+            lastLength = len
+            screenJson
+        }
+    }
+
+    companion object {
+        const val UNCHANGED_MARKER = "[unchanged screen — same node ids as previous turn]"
+    }
+}
+
+/**
  * Core observe -> decide one tool call -> SafetyGate -> execute -> settle -> observe loop.
  * Phase 5 adds subtask planning, persistent pause/resume, interrupt checks,
  * recovery ladder (scroll -> back -> reopen app -> replan max 2 -> ask_user), and history.
@@ -110,6 +135,7 @@ class TaskRunner(
         var recoveryStage = resumeFrom?.recoveryStage ?: 0
         var replanCount = resumeFrom?.replanCount ?: 0
         var lastTargetApp: String? = resumeFrom?.lastTargetApp
+        val screenChangeTracker = ScreenChangeTracker()
         val executedRiskyKeys = (resumeFrom?.executedRiskyKeys ?: emptySet()).toMutableSet()
         val taskId = resumeFrom?.id ?: UUID.randomUUID().toString()
         var subtasks: List<SubtaskItem> = resumeFrom?.subtasks.orEmpty()
@@ -234,6 +260,7 @@ class TaskRunner(
 
         // Initial observation before the first Gemini call.
         var latestScreen = observeScreen()
+        screenChangeTracker.formatForTurn(latestScreen)
         if (isStopped()) {
             logEvent("Task stopped by kill switch")
             return persistAndFinish(TaskStatus.STOPPED, "Stopped by kill switch.", StepLogKind.SAFETY)
@@ -542,7 +569,7 @@ class TaskRunner(
                                     buildJsonObject {
                                         put("status", "ok")
                                         put("message", result.message)
-                                        put("screen", latestScreen)
+                                        put("screen", screenChangeTracker.formatForTurn(latestScreen))
                                     }
                                 }
                             }

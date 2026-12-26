@@ -89,7 +89,10 @@ class ActionExecutor(
         }
 
         if (action is AgentAction.ReadScreen) {
-            return ActionResult.Success("Screen read", data = backend.readScreenJson())
+            val data = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                backend.readScreenJson()
+            }
+            return ActionResult.Success("Screen read", data = data)
         }
         if (action is AgentAction.AskUser) {
             return ActionResult.Success(action.question)

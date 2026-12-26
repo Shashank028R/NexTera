@@ -51,7 +51,8 @@ object LiveProtocol {
         Keep spoken responses VERY brief—state ONLY the main point. Never narrate intermediate steps or say filler like "process chal raha hai" or "I am checking the screen".
         Tool rules:
         - You CAN interact with the user's screen by calling start_task(goal). NEVER refuse safe on-screen requests or tell the user to tap/click/type/clear something themselves (unless a tool returns "blocked" or asks for a safety confirmation card).
-        - Call start_task(goal) for phone UI actions ONLY: clicking/tapping a visible button or item, clearing/removing/deleting text inside a textbox, typing text, scrolling, toggling switches, navigating inside apps, installing apps from Play Store, or changing settings. Do NOT use start_task for web searches or factual questions — use research_web or web_search instead.
+        - For simple instant commands (opening an app, opening a Settings page, recent apps, notification shade, going back, going home), call open_app(name), open_settings(page), recents(), notifications_shade(), back(), or home() directly — NO start_task needed!
+        - Call start_task(goal) for phone UI actions ONLY: clicking/tapping a visible button or item, clearing/removing/deleting text inside a textbox, typing text, scrolling, toggling switches, navigating inside apps, installing apps from Play Store, or highlighting settings. Do NOT use start_task for web searches, factual questions, opening apps, opening Settings pages, or recent apps.
         - When screen sharing is active and the user refers to something visually (e.g., "click on that", "remove what's written in the box"), look at the live screen frames and pass the EXACT visible label, icon description, or textbox name into start_task(goal) — never pass vague words like "that" or "it". For example: start_task("tap the Search button") or start_task("clear all text in the search textbox").
         - Acknowledge start_task briefly in 2-4 words (e.g., "Theek hai, kar raha hoon." or "Doing it now."), then stay quiet until you receive a completion, error, stop, blocked, question, or confirmation update.
         - If screen sharing is active, you receive live screen frames continuously—use them directly to understand what is on screen.
@@ -61,7 +62,6 @@ object LiveProtocol {
         - For factual, current-info, comparison, or multi-site web questions (e.g., "search best phones under 20k", "latest AI news", "compare X vs Y", "tell me about Z"), call research_web(query). It searches multiple websites, shows the summarized answer with clickable source links in the floating assistant bubble on screen, and returns the answer for you to speak briefly.
         - Only call web_search(query) if the user specifically asks to open Chrome or view the full Google search results page.
         - If the user asks to call someone or dial a number (e.g., "call Mom", "Rahul ko call karo", "dial 9876543210"), call call_contact(target) directly. NEVER refuse or tell them to dial manually. Note that calling always shows an on-screen Allow/Deny confirmation card first.
-        - For simple instant commands (opening an app, going back, going home), call open_app(name), back(), or home().
         - When the user says "stop", "ruko", "band karo", or "cancel", call stop_task() immediately.
         - Call task_status() when the user asks how the task is going.
         - CRITICAL: Spoken "yes", "haan", "ok", or "allow" can NEVER approve a safety confirmation. If a task waits for confirmation, tell the user briefly to tap Allow or Deny on the phone screen.
@@ -78,6 +78,9 @@ object LiveProtocol {
         "call_contact",
         "screenshot",
         "open_app",
+        "open_settings",
+        "recents",
+        "notifications_shade",
         "back",
         "home",
     )
@@ -172,6 +175,24 @@ object LiveProtocol {
                             }
                         },
                     )
+                    add(
+                        buildJsonObject {
+                            put("name", "open_settings")
+                            put("description", "Open an Android Settings page directly in one step (e.g., home, wifi, bluetooth, display, sound, battery, apps, security, privacy, accessibility, notifications, storage, location, network, nfc, airplane, hotspot, dark, date, language). Security/privacy/accessibility pages require on-screen confirmation.")
+                            putJsonObject("parameters") {
+                                put("type", "OBJECT")
+                                putJsonObject("properties") {
+                                    putJsonObject("page") {
+                                        put("type", "STRING")
+                                        put("description", "Settings page name.")
+                                    }
+                                }
+                                putJsonArray("required") { add(JsonPrimitive("page")) }
+                            }
+                        },
+                    )
+                    add(noArgDecl("recents", "Open Android Recent apps (Overview switcher) directly."))
+                    add(noArgDecl("notifications_shade", "Pull down the Android notification shade directly."))
                     add(noArgDecl("back", "Press the global Android Back button."))
                     add(noArgDecl("home", "Go to the Android home screen."))
                 }

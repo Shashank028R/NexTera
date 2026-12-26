@@ -1009,8 +1009,8 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
          * Waits for an accessibility window/content event after an action instead of a fixed blind sleep.
          */
         suspend fun awaitScreenSettle(
-            maxWaitMs: Long = 600L,
-            minQuietMs: Long = 110L,
+            maxWaitMs: Long = 450L,
+            minQuietMs: Long = 80L,
         ) {
             val service = instance ?: run {
                 delay(minQuietMs)

@@ -43,6 +43,9 @@ class LiveProtocolTest {
         assertTrue(toolNames.contains("read_notifications"))
         assertTrue(toolNames.contains("research_web"))
         assertTrue(toolNames.contains("web_search"))
+        assertTrue(toolNames.contains("open_settings"))
+        assertTrue(toolNames.contains("recents"))
+        assertTrue(toolNames.contains("notifications_shade"))
         assertTrue(toolNames.contains("call_contact"))
         assertTrue(toolNames.contains("screenshot"))
     }
