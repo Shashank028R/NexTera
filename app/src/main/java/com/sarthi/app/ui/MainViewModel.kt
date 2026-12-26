@@ -4,7 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.sarthi.app.access.SarthiAccessibilityService
+import com.sarthi.app.agent.InterruptChecker
+import com.sarthi.app.agent.PersistedTask
+import com.sarthi.app.agent.SubtaskPlanner
+import com.sarthi.app.agent.TaskHistoryEntry
 import com.sarthi.app.agent.TaskRunner
+import com.sarthi.app.agent.TaskStateStore
 import com.sarthi.app.agent.TaskStatus
 import com.sarthi.app.agent.TaskUiState
 import com.sarthi.app.data.ApiKeyStore
@@ -23,6 +28,7 @@ import kotlinx.coroutines.launch
 enum class SarthiScreen {
     HOME,
     SETTINGS,
+    HISTORY,
 }
 
 sealed interface KeyStatusBanner {
@@ -44,6 +50,8 @@ data class MainUiState(
     val liveModel: String = LiveProtocol.DEFAULT_LIVE_MODEL,
     val liveVoiceName: String = LiveProtocol.DEFAULT_VOICE_NAME,
     val taskState: TaskUiState = TaskUiState(),
+    val persistedActiveTask: PersistedTask? = null,
+    val history: List<TaskHistoryEntry> = emptyList(),
 )
 
 data class ModelSettings(
@@ -56,6 +64,8 @@ data class ModelSettings(
 class MainViewModel(
     private val apiKeyStore: ApiKeyStore,
     private val geminiRestClient: GeminiRestClient,
+    private val taskStateStore: TaskStateStore? = null,
+    private val interruptChecker: InterruptChecker? = null,
     private val loadModelConfig: () -> ModelSettings = { ModelSettings() },
     private val saveModelConfig: (ModelSettings) -> Unit = { },
     private val logEvent: (String) -> Unit = {},
@@ -70,6 +80,8 @@ class MainViewModel(
             liveModel = initialModels.liveModel,
             liveVoiceName = initialModels.liveVoiceName,
             taskState = TaskUiState(activeModel = initialModels.plannerModel),
+            persistedActiveTask = taskStateStore?.loadActiveTask(),
+            history = taskStateStore?.loadHistory().orEmpty(),
         ),
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -80,6 +92,54 @@ class MainViewModel(
 
     fun openSettings() {
         _uiState.update { it.copy(currentScreen = SarthiScreen.SETTINGS) }
+    }
+
+    fun openHistory() {
+        _uiState.update {
+            it.copy(
+                currentScreen = SarthiScreen.HISTORY,
+                history = taskStateStore?.loadHistory().orEmpty(),
+            )
+        }
+    }
+
+    fun clearHistory() {
+        taskStateStore?.clearHistory()
+        _uiState.update { it.copy(history = emptyList()) }
+    }
+
+    fun discardPausedTask() {
+        taskStateStore?.saveActiveTask(null)
+        _uiState.update {
+            it.copy(
+                persistedActiveTask = null,
+                taskState = if (it.taskState.status == TaskStatus.PAUSED) TaskUiState(activeModel = it.plannerModel) else it.taskState,
+            )
+        }
+    }
+
+    fun resumeTask() {
+        val paused = _uiState.value.persistedActiveTask ?: taskStateStore?.loadActiveTask() ?: return
+        launchTask(goal = paused.goal, resumeFrom = paused)
+    }
+
+    fun refreshPersistedState() {
+        val loaded = taskStateStore?.loadActiveTask()
+        val isTaskLiveHere = activeTaskJob?.isActive == true
+        val normalized = if (!isTaskLiveHere && loaded != null && loaded.status == "RUNNING") {
+            loaded.copy(
+                status = "PAUSED",
+                pauseReason = loaded.pauseReason ?: "Task was interrupted. Tap Resume to continue.",
+            ).also { taskStateStore.saveActiveTask(it) }
+        } else {
+            loaded
+        }
+        _uiState.update {
+            it.copy(
+                persistedActiveTask = normalized,
+                history = taskStateStore?.loadHistory().orEmpty(),
+            )
+        }
     }
 
     fun navigateHome() {
@@ -147,13 +207,16 @@ class MainViewModel(
     }
 
     fun runTask() {
+        launchTask(goal = _uiState.value.taskInput.trim(), resumeFrom = null)
+    }
+
+    private fun launchTask(goal: String, resumeFrom: PersistedTask?) {
         if (_uiState.value.taskState.status == TaskStatus.RUNNING ||
             _uiState.value.taskState.status == TaskStatus.ASKING_USER
         ) {
             return
         }
 
-        val goal = _uiState.value.taskInput.trim()
         if (goal.isEmpty()) {
             _uiState.update {
                 it.copy(taskState = TaskUiState(status = TaskStatus.ERROR, summary = "Enter a task first."))
@@ -177,12 +240,22 @@ class MainViewModel(
         val primary = _uiState.value.plannerModel.trim().ifEmpty { GeminiRestClient.DEFAULT_PLANNER_MODEL }
         val fallback = _uiState.value.fallbackModel.trim().ifEmpty { GeminiRestClient.FALLBACK_PLANNER_MODEL }
         val killSwitch = SarthiAccessibilityService.getKillSwitchController() ?: fallbackKillSwitch
+        SarthiAccessibilityService.clearUserTouchFlag()
+
+        val planner = SubtaskPlanner(
+            geminiClient = geminiRestClient,
+            primaryModel = primary,
+            fallbackModel = fallback,
+        )
         val runner = TaskRunner(
             geminiClient = geminiRestClient,
             executeAction = { action -> SarthiAccessibilityService.executeAction(action) },
             killSwitch = killSwitch,
             primaryModel = primary,
             fallbackModel = fallback,
+            taskStateStore = taskStateStore,
+            interruptChecker = interruptChecker,
+            subtaskPlanner = planner,
             askUserHandler = {
                 val deferred = CompletableDeferred<String?>()
                 pendingUserReply = deferred
@@ -194,14 +267,21 @@ class MainViewModel(
             },
             logEvent = logEvent,
             onStateUpdate = { newState ->
-                _uiState.update { it.copy(taskState = newState) }
+                _uiState.update {
+                    it.copy(
+                        taskState = newState,
+                        persistedActiveTask = taskStateStore?.loadActiveTask(),
+                        history = taskStateStore?.loadHistory().orEmpty(),
+                    )
+                }
             },
         )
 
         activeTaskJob?.cancel()
         activeTaskJob = viewModelScope.launch {
             killSwitch.registerJob(coroutineContext[Job]!!)
-            runner.runTask(apiKey = apiKey, goal = goal)
+            runner.runTask(apiKey = apiKey, goal = goal, resumeFrom = resumeFrom)
+            refreshPersistedState()
         }
     }
 
@@ -323,6 +403,8 @@ class MainViewModel(
     class Factory(
         private val apiKeyStore: ApiKeyStore,
         private val geminiRestClient: GeminiRestClient,
+        private val taskStateStore: TaskStateStore,
+        private val interruptChecker: InterruptChecker,
         private val loadModelConfig: () -> ModelSettings,
         private val saveModelConfig: (ModelSettings) -> Unit,
         private val logEvent: (String) -> Unit,
@@ -332,6 +414,8 @@ class MainViewModel(
             return MainViewModel(
                 apiKeyStore = apiKeyStore,
                 geminiRestClient = geminiRestClient,
+                taskStateStore = taskStateStore,
+                interruptChecker = interruptChecker,
                 loadModelConfig = loadModelConfig,
                 saveModelConfig = saveModelConfig,
                 logEvent = logEvent,

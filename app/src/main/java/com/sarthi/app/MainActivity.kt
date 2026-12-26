@@ -24,9 +24,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sarthi.app.access.SarthiAccessibilityService
+import com.sarthi.app.agent.AndroidInterruptChecker
+import com.sarthi.app.agent.FileTaskStateStore
 import com.sarthi.app.data.EncryptedApiKeyStore
 import com.sarthi.app.gemini.GeminiRestClient
 import com.sarthi.app.gemini.LiveProtocol
+import com.sarthi.app.ui.HistoryScreen
 import com.sarthi.app.ui.HomeScreen
 import com.sarthi.app.ui.MainViewModel
 import com.sarthi.app.ui.ModelSettings
@@ -40,9 +43,16 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels {
         val modelPrefs = applicationContext.getSharedPreferences("nextera_model_prefs", MODE_PRIVATE)
+        val taskStore = FileTaskStateStore.create(applicationContext)
+        val interruptChecker = AndroidInterruptChecker(
+            context = applicationContext,
+            userTouchedFlag = { SarthiAccessibilityService.consumeUserTouchFlag() },
+        )
         MainViewModel.Factory(
             apiKeyStore = EncryptedApiKeyStore.create(applicationContext),
             geminiRestClient = GeminiRestClient(),
+            taskStateStore = taskStore,
+            interruptChecker = interruptChecker,
             loadModelConfig = {
                 ModelSettings(
                     plannerModel = modelPrefs.getString("planner_model", GeminiRestClient.DEFAULT_PLANNER_MODEL)
@@ -122,13 +132,14 @@ class MainActivity : ComponentActivity() {
                                 this@MainActivity,
                                 Manifest.permission.POST_NOTIFICATIONS,
                             ) == PackageManager.PERMISSION_GRANTED
+                            viewModel.refreshPersistedState()
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
-                BackHandler(enabled = uiState.currentScreen == SarthiScreen.SETTINGS) {
+                BackHandler(enabled = uiState.currentScreen != SarthiScreen.HOME) {
                     viewModel.navigateHome()
                 }
 
@@ -141,6 +152,7 @@ class MainActivity : ComponentActivity() {
                         taskInput = uiState.taskInput,
                         userReplyInput = uiState.userReplyInput,
                         taskState = uiState.taskState,
+                        pausedTask = uiState.persistedActiveTask,
                         onStartVoice = {
                             val micGranted = ContextCompat.checkSelfPermission(
                                 this,
@@ -165,9 +177,12 @@ class MainActivity : ComponentActivity() {
                         onUserReplyInputChanged = viewModel::onUserReplyInputChanged,
                         onRunTask = viewModel::runTask,
                         onStopTask = viewModel::stopTask,
+                        onResumeTask = viewModel::resumeTask,
+                        onDiscardPausedTask = viewModel::discardPausedTask,
                         onSubmitReply = viewModel::submitUserReply,
                         onClearLog = viewModel::clearTaskLog,
                         onOpenSettings = viewModel::openSettings,
+                        onOpenHistory = viewModel::openHistory,
                         onOpenAccessibilitySettings = {
                             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         },
@@ -187,6 +202,12 @@ class MainActivity : ComponentActivity() {
                         onLiveModelChanged = viewModel::onLiveModelChanged,
                         onLiveVoiceNameChanged = viewModel::onLiveVoiceNameChanged,
                         onSaveModels = viewModel::saveModels,
+                        onBack = viewModel::navigateHome,
+                    )
+
+                    SarthiScreen.HISTORY -> HistoryScreen(
+                        entries = uiState.history,
+                        onClearHistory = viewModel::clearHistory,
                         onBack = viewModel::navigateHome,
                     )
                 }

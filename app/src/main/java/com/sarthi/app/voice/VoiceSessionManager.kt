@@ -5,6 +5,9 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.util.Log
 import com.sarthi.app.access.SarthiAccessibilityService
+import com.sarthi.app.agent.AndroidInterruptChecker
+import com.sarthi.app.agent.FileTaskStateStore
+import com.sarthi.app.agent.SubtaskPlanner
 import com.sarthi.app.agent.TaskRunner
 import com.sarthi.app.agent.TaskStatus
 import com.sarthi.app.agent.TaskUiState
@@ -345,13 +348,23 @@ object VoiceSessionManager {
 
         val killSwitch = SarthiAccessibilityService.getKillSwitchController() ?: fallbackKillSwitch
         var lastNotifiedMessage: String? = null
+        val geminiClient = GeminiRestClient()
+        val taskStore = FileTaskStateStore.create(ctx)
+        val interruptChecker = AndroidInterruptChecker(
+            context = ctx,
+            userTouchedFlag = { SarthiAccessibilityService.consumeUserTouchFlag() },
+        )
+        SarthiAccessibilityService.clearUserTouchFlag()
 
         val runner = TaskRunner(
-            geminiClient = GeminiRestClient(),
+            geminiClient = geminiClient,
             executeAction = { action -> SarthiAccessibilityService.executeAction(action) },
             killSwitch = killSwitch,
             primaryModel = primary,
             fallbackModel = fallback,
+            taskStateStore = taskStore,
+            interruptChecker = interruptChecker,
+            subtaskPlanner = SubtaskPlanner(geminiClient, primary, fallback),
             askUserHandler = { question ->
                 client.sendTextUpdate("[Needs user answer] $question")
                 null // Voice does not bypass on-screen input; user can answer in text mode if needed.
@@ -362,6 +375,7 @@ object VoiceSessionManager {
                 val latest = state.logs.lastOrNull()?.message
                 val update = when {
                     state.status == TaskStatus.DONE -> "[Task done] ${state.summary ?: "Done."}"
+                    state.status == TaskStatus.PAUSED -> "[Task paused] ${state.pauseReason ?: "Paused."}"
                     state.status == TaskStatus.STOPPED -> "[Task stopped] ${state.summary ?: "Stopped."}"
                     state.status == TaskStatus.ERROR -> "[Task error] ${state.summary ?: "Failed."}"
                     latest != null && latest.startsWith("BLOCKED:") -> "[Blocked] $latest"

@@ -2,9 +2,11 @@ package com.sarthi.app.access
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Path
 import android.graphics.Rect
@@ -57,6 +59,24 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
     @Volatile
     private var lastForegroundPackage: String = ""
 
+    @Volatile
+    private var ignoreUserTouchUntilMs: Long = 0L
+
+    @Volatile
+    private var userTouchedSinceLastCheck: Boolean = false
+
+    @Volatile
+    private var screenOffFlag: Boolean = false
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                screenOffFlag = true
+                Log.i(TAG, "ACTION_SCREEN_OFF detected; flagging task pause")
+            }
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         blockedPackagesStore = SharedPreferencesBlockedPackagesStore.create(this)
@@ -82,6 +102,9 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
         )
 
         overlayManager.showKillSwitch()
+        runCatching {
+            registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        }
         instance = this
         _isConnected.value = true
         Log.i(TAG, "AccessibilityService connected")
@@ -89,6 +112,16 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         // On-demand reads only; never log screen content or typed text.
+        val type = event?.eventType ?: return
+        if (type == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            type == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START
+        ) {
+            val eventPkg = event.packageName?.toString().orEmpty()
+            val isOwnUi = eventPkg == packageName
+            if (!isOwnUi && System.currentTimeMillis() > ignoreUserTouchUntilMs) {
+                userTouchedSinceLastCheck = true
+            }
+        }
     }
 
     override fun onInterrupt() {
@@ -96,6 +129,7 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(screenOffReceiver) }
         if (::overlayManager.isInitialized) {
             overlayManager.hideAll()
         }
@@ -113,7 +147,17 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
     suspend fun runAction(action: AgentAction): ActionResult {
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         if (job != null) killSwitch.registerJob(job)
-        return actionExecutor.execute(action)
+        // Suppress self-touch detection while NexTera executes its own action.
+        if (action !is AgentAction.ReadScreen && action !is AgentAction.Wait) {
+            ignoreUserTouchUntilMs = System.currentTimeMillis() + 1_200L
+        }
+        return try {
+            actionExecutor.execute(action)
+        } finally {
+            if (action !is AgentAction.ReadScreen && action !is AgentAction.Wait) {
+                ignoreUserTouchUntilMs = System.currentTimeMillis() + 400L
+            }
+        }
     }
 
     // ---- ActionBackend implementation ----
@@ -619,6 +663,21 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
         }
 
         fun getKillSwitchController(): KillSwitchController? = instance?.killSwitch
+
+        fun clearUserTouchFlag() {
+            instance?.userTouchedSinceLastCheck = false
+            instance?.screenOffFlag = false
+        }
+
+        fun consumeUserTouchFlag(): Boolean {
+            val svc = instance ?: return false
+            val touched = svc.userTouchedSinceLastCheck || svc.screenOffFlag
+            svc.userTouchedSinceLastCheck = false
+            svc.screenOffFlag = false
+            return touched
+        }
+
+        fun currentForegroundPackageName(): String = instance?.currentForegroundPackage().orEmpty()
 
         fun refreshOverlayNotification() {
             instance?.let { service ->

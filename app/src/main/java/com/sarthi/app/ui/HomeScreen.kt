@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.sarthi.app.agent.PersistedTask
 import com.sarthi.app.agent.StepLogKind
 import com.sarthi.app.agent.TaskStatus
 import com.sarthi.app.agent.TaskUiState
@@ -46,15 +47,19 @@ fun HomeScreen(
     taskInput: String,
     userReplyInput: String,
     taskState: TaskUiState,
+    pausedTask: PersistedTask?,
     onStartVoice: () -> Unit,
     onStopVoice: () -> Unit,
     onTaskInputChanged: (String) -> Unit,
     onUserReplyInputChanged: (String) -> Unit,
     onRunTask: () -> Unit,
     onStopTask: () -> Unit,
+    onResumeTask: () -> Unit,
+    onDiscardPausedTask: () -> Unit,
     onSubmitReply: () -> Unit,
     onClearLog: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenHistory: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestNotifications: () -> Unit,
 ) {
@@ -70,6 +75,9 @@ fun HomeScreen(
             TopAppBar(
                 title = { Text("NexTera") },
                 actions = {
+                    TextButton(onClick = onOpenHistory) {
+                        Text("History")
+                    }
                     TextButton(onClick = onOpenSettings) {
                         Text("Settings")
                     }
@@ -256,6 +264,49 @@ fun HomeScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+
+            // Paused / resumable task banner (persisted across restarts)
+            if (pausedTask != null && !isActive) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("Paused task ready to resume", style = MaterialTheme.typography.titleSmall)
+                        Text(pausedTask.goal, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        pausedTask.pauseReason?.let { reason ->
+                            Text(reason, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (pausedTask.subtasks.isNotEmpty()) {
+                            Text(
+                                "Subtask ${pausedTask.currentSubtaskIndex + 1}/${pausedTask.subtasks.size} • Step ${pausedTask.currentStep}",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = onResumeTask,
+                                enabled = hasSavedKey && isAccessibilityEnabled,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Resume")
+                            }
+                            OutlinedButton(
+                                onClick = onDiscardPausedTask,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Discard")
+                            }
+                        }
+                    }
                 }
             }
 
