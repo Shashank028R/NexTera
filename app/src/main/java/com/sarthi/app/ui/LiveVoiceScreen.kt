@@ -8,7 +8,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,8 +43,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -58,8 +56,8 @@ import com.sarthi.app.voice.ScreenShareStats
 import com.sarthi.app.voice.VoiceUiState
 
 /**
- * Full-screen dark NexTera Live interface (original design, no Google logos).
- * Soft bottom gradient glow reacts smoothly to mic/output RMS levels and visual state.
+ * Full-screen monochrome NexTera Live interface.
+ * Pure black canvas, crisp white outlines, green/red strictly for status indicators.
  */
 @Composable
 fun LiveVoiceScreen(
@@ -84,39 +82,38 @@ fun LiveVoiceScreen(
     var showKeyboardInput by remember(initialShowKeyboard) { mutableStateOf(initialShowKeyboard) }
     val captionScroll = rememberScrollState()
 
-    val (glowPrimaryTarget, glowSecondaryTarget) = when (visualState) {
-        NexTeraVisualState.IDLE -> Color(0xFF1F3B6D) to Color(0xFF0D1B2A)
-        NexTeraVisualState.CONNECTING -> Color(0xFF3F51B5) to Color(0xFF00ACC1)
-        NexTeraVisualState.LISTENING -> Color(0xFF00B4D8) to Color(0xFF0077B6)
-        NexTeraVisualState.THINKING -> Color(0xFF7C4DFF) to Color(0xFF2979FF)
-        NexTeraVisualState.ACTING -> Color(0xFFFFB300) to Color(0xFF00ACC1)
-        NexTeraVisualState.SPEAKING -> Color(0xFF00E5A0) to Color(0xFF26C6DA)
-        NexTeraVisualState.ERROR -> Color(0xFFE53935) to Color(0xFF5D1418)
+    val indicatorTarget = when (visualState) {
+        NexTeraVisualState.ERROR -> NexTeraColors.IndicatorRed
+        NexTeraVisualState.LISTENING,
+        NexTeraVisualState.SPEAKING,
+        NexTeraVisualState.ACTING -> NexTeraColors.IndicatorGreen
+        else -> Color.White
     }
-
-    val glowPrimary by animateColorAsState(glowPrimaryTarget, animationSpec = tween(420), label = "glowPrimary")
-    val glowSecondary by animateColorAsState(glowSecondaryTarget, animationSpec = tween(420), label = "glowSecondary")
+    val indicatorColor by animateColorAsState(
+        targetValue = indicatorTarget,
+        animationSpec = tween(320),
+        label = "liveIndicator",
+    )
     val smoothLevel by animateFloatAsState(
         targetValue = voiceState.audioLevel.coerceIn(0f, 1f),
         animationSpec = tween(110),
         label = "audioLevel",
     )
 
-    // Subtle breathing pulse only while session is not idle.
     val breathe = if (visualState != NexTeraVisualState.IDLE) {
-        val infinite = rememberInfiniteTransition(label = "glowPulse")
+        val infinite = rememberInfiniteTransition(label = "livePulse")
         val value by infinite.animateFloat(
-            initialValue = 0.78f,
+            initialValue = 0.85f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
-                animation = tween(1500, easing = FastOutSlowInEasing),
+                animation = tween(1600, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "pulseVal",
         )
         value
     } else {
-        0.55f
+        0.65f
     }
 
     LaunchedEffect(voiceState.transcriptLog.size, voiceState.lastModelTranscript, voiceState.lastUserTranscript) {
@@ -126,41 +123,9 @@ fun LiveVoiceScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF06080F))
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Bottom soft gradient glow reacting to audio level and agent state
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val intensity = (0.35f + smoothLevel * 0.65f) * breathe
-            val center = Offset(size.width / 2f, size.height * 0.98f)
-            val radius = size.width * (0.85f + smoothLevel * 0.45f) * breathe
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        glowPrimary.copy(alpha = (0.58f * intensity).coerceIn(0f, 0.72f)),
-                        glowSecondary.copy(alpha = (0.32f * intensity).coerceIn(0f, 0.42f)),
-                        Color.Transparent,
-                    ),
-                    center = center,
-                    radius = radius,
-                ),
-                center = center,
-                radius = radius,
-            )
-            // Soft horizontal wash along the very bottom edge
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        glowSecondary.copy(alpha = (0.28f * intensity).coerceIn(0f, 0.36f)),
-                    ),
-                    startY = size.height * 0.62f,
-                    endY = size.height,
-                ),
-            )
-        }
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -181,10 +146,10 @@ fun LiveVoiceScreen(
                 )
                 Row {
                     TextButton(onClick = onOpenHistory) {
-                        Text("History", color = Color(0xFFB8C7E0))
+                        Text("History", color = NexTeraColors.TextSecondary)
                     }
                     TextButton(onClick = onOpenSettings) {
-                        Text("Settings", color = Color(0xFFB8C7E0))
+                        Text("Settings", color = NexTeraColors.TextSecondary)
                     }
                 }
             }
@@ -199,39 +164,60 @@ fun LiveVoiceScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Status chip
+                NexTeraLogo(
+                    size = (60f + smoothLevel * 18f * breathe).dp,
+                    animated = visualState != NexTeraVisualState.IDLE,
+                )
+                Spacer(modifier = Modifier.height(16.dp))
                 Surface(
-                    color = glowPrimary.copy(alpha = 0.2f),
+                    color = Color(0xCC0A0A0A),
                     shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
                 ) {
-                    Text(
-                        text = buildString {
-                            append(visualState.label)
-                            if (voiceState.isScreenSharing) {
-                                append(if (shareStats.isPausedProtected) " • Paused (protected)" else " • Screen live")
-                            }
-                            if (voiceState.watchAndGuide) append(" • Guide only")
-                            if (voiceState.isMuted) append(" • Muted")
-                            if (voiceState.hasResumptionHandle) append(" • Saved")
-                        },
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge,
+                    Row(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (voiceState.isMuted || shareStats.isPausedProtected || visualState == NexTeraVisualState.ERROR) {
+                                        NexTeraColors.IndicatorRed
+                                    } else {
+                                        indicatorColor
+                                    },
+                                ),
+                        )
+                        Text(
+                            text = buildString {
+                                append(visualState.label)
+                                if (voiceState.isScreenSharing) {
+                                    append(if (shareStats.isPausedProtected) " • Paused" else " • Sharing")
+                                }
+                                if (voiceState.watchAndGuide) append(" • Guide")
+                                if (voiceState.isMuted) append(" • Muted")
+                                if (voiceState.hasResumptionHandle) append(" • Saved")
+                            },
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
                 }
 
                 if (shareStats.isActive || shareStats.framesSent > 0 || shareStats.framesSkippedBlocked > 0) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "Frames — sent: ${shareStats.framesSent} • unchanged: ${shareStats.framesSkippedUnchanged} • blocked: ${shareStats.framesSkippedBlocked}",
-                        color = if (shareStats.isPausedProtected) Color(0xFFFFAB91) else Color(0xFF80E5FF),
+                        color = if (shareStats.isPausedProtected) NexTeraColors.IndicatorRed else NexTeraColors.TextSecondary,
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(22.dp))
 
-                // Active captions
                 val liveLine = when {
                     voiceState.errorMessage != null -> voiceState.errorMessage
                     voiceState.lastModelTranscript.isNotBlank() -> voiceState.lastModelTranscript
@@ -241,9 +227,9 @@ fun LiveVoiceScreen(
                 }
                 Text(
                     text = liveLine,
-                    color = if (visualState == NexTeraVisualState.ERROR) Color(0xFFFF8A80) else Color.White,
-                    fontSize = 22.sp,
-                    lineHeight = 30.sp,
+                    color = if (visualState == NexTeraVisualState.ERROR) NexTeraColors.IndicatorRed else Color.White,
+                    fontSize = 21.sp,
+                    lineHeight = 29.sp,
                     fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 8.dp),
@@ -258,7 +244,7 @@ fun LiveVoiceScreen(
                         voiceState.transcriptLog.takeLast(4).forEach { entry ->
                             Text(
                                 text = "${entry.speaker}: ${entry.text}",
-                                color = if (entry.speaker == "You") Color(0xFF9FB4D6) else Color(0xFFE6EDF8),
+                                color = if (entry.speaker == "You") NexTeraColors.TextSecondary else Color.White,
                                 style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth(),
@@ -269,10 +255,9 @@ fun LiveVoiceScreen(
 
                 if (pausedTask != null && visualState != NexTeraVisualState.ACTING) {
                     Spacer(modifier = Modifier.height(16.dp))
-                    Surface(
-                        color = Color(0xFF1F273B),
-                        shape = RoundedCornerShape(16.dp),
+                    GlassCard(
                         modifier = Modifier.fillMaxWidth(),
+                        borderColor = NexTeraColors.BorderSubtle,
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
@@ -285,14 +270,14 @@ fun LiveVoiceScreen(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             pausedTask.pauseReason?.let {
-                                Text(it, color = Color(0xFFB8C7E0), style = MaterialTheme.typography.bodySmall)
+                                Text(it, color = NexTeraColors.TextSecondary, style = MaterialTheme.typography.bodySmall)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = onResumeTask, modifier = Modifier.weight(1f)) {
                                     Text("Resume")
                                 }
                                 TextButton(onClick = onDiscardPausedTask, modifier = Modifier.weight(1f)) {
-                                    Text("Discard", color = Color(0xFFFFAB91))
+                                    Text("Discard", color = NexTeraColors.IndicatorRed)
                                 }
                             }
                         }
@@ -300,7 +285,6 @@ fun LiveVoiceScreen(
                 }
             }
 
-            // Optional inline keyboard command box
             if (showKeyboardInput) {
                 Row(
                     modifier = Modifier
@@ -312,13 +296,14 @@ fun LiveVoiceScreen(
                     OutlinedTextField(
                         value = taskInput,
                         onValueChange = onTaskInputChanged,
-                        placeholder = { Text("Type a command…", color = Color(0xFF8EA1BE)) },
+                        placeholder = { Text("Type a command…", color = NexTeraColors.TextMuted) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White,
-                            focusedBorderColor = glowPrimary,
-                            unfocusedBorderColor = Color(0xFF394967),
+                            focusedBorderColor = Color.White,
+                            unfocusedBorderColor = Color(0xFF3A3A3A),
+                            cursorColor = Color.White,
                         ),
                         modifier = Modifier.weight(1f),
                     )
@@ -334,7 +319,7 @@ fun LiveVoiceScreen(
                 }
             }
 
-            // Four round bottom buttons: Mic Mute, Keyboard, Screen Share, End
+            // Minimal monochrome control buttons (white outline; red for mute/end, green for active share)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -343,33 +328,34 @@ fun LiveVoiceScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RoundControlButton(
-                    symbol = if (voiceState.isMuted) "🔇" else "🎙",
+                    text = if (voiceState.isMuted) "OFF" else "MIC",
                     label = if (voiceState.isMuted) "Unmute" else "Mute",
-                    containerColor = if (voiceState.isMuted) Color(0xFF5D2A2A) else Color(0xFF1E2638),
+                    borderColor = if (voiceState.isMuted) NexTeraColors.IndicatorRed else NexTeraColors.BorderSubtle,
                     onClick = onToggleMute,
                 )
                 RoundControlButton(
-                    symbol = "⌨",
+                    text = "TXT",
                     label = "Type",
-                    containerColor = if (showKeyboardInput) glowPrimary.copy(alpha = 0.45f) else Color(0xFF1E2638),
+                    borderColor = if (showKeyboardInput) Color.White else NexTeraColors.BorderSubtle,
                     onClick = { showKeyboardInput = !showKeyboardInput },
                 )
                 RoundControlButton(
-                    symbol = "📺",
+                    text = "SCR",
                     label = if (voiceState.isScreenSharing) "Stop Share" else "Screen",
-                    containerColor = if (voiceState.isScreenSharing) Color(0xFF007A99) else Color(0xFF1E2638),
+                    borderColor = if (voiceState.isScreenSharing) NexTeraColors.IndicatorGreen else NexTeraColors.BorderSubtle,
                     onClick = onToggleScreenShare,
                 )
                 RoundControlButton(
-                    symbol = "👁",
+                    text = "GDE",
                     label = if (voiceState.watchAndGuide) "Guiding" else "Guide",
-                    containerColor = if (voiceState.watchAndGuide) Color(0xFF6A1B9A) else Color(0xFF1E2638),
+                    borderColor = if (voiceState.watchAndGuide) NexTeraColors.IndicatorGreen else NexTeraColors.BorderSubtle,
                     onClick = onToggleWatchAndGuide,
                 )
                 RoundControlButton(
-                    symbol = "✕",
+                    text = "END",
                     label = "End",
-                    containerColor = Color(0xFFD32F2F),
+                    borderColor = NexTeraColors.IndicatorRed,
+                    textColor = NexTeraColors.IndicatorRed,
                     onClick = onEndVoice,
                 )
             }
@@ -379,32 +365,36 @@ fun LiveVoiceScreen(
 
 @Composable
 private fun RoundControlButton(
-    symbol: String,
+    text: String,
     label: String,
-    containerColor: Color,
+    borderColor: Color,
+    textColor: Color = Color.White,
     onClick: () -> Unit,
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
+        Surface(
             modifier = Modifier
-                .size(60.dp)
-                .clip(CircleShape)
-                .background(containerColor)
+                .size(56.dp)
                 .clickable(onClick = onClick)
                 .semantics { contentDescription = label },
-            contentAlignment = Alignment.Center,
+            shape = CircleShape,
+            color = Color(0xCC0A0A0A),
+            border = BorderStroke(1.2.dp, borderColor),
         ) {
-            Text(
-                text = symbol,
-                color = Color.White,
-                fontSize = 22.sp,
-                textAlign = TextAlign.Center,
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = text,
+                    color = textColor,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.6.sp,
+                )
+            }
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = label,
-            color = Color(0xFFB8C7E0),
+            color = NexTeraColors.TextSecondary,
             style = MaterialTheme.typography.labelSmall,
         )
     }

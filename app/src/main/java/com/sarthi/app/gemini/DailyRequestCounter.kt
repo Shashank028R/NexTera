@@ -46,20 +46,52 @@ class DailyRequestCounter(
     }
 }
 
+enum class QuotaLevel {
+    NORMAL,
+    WARNING,
+    CRITICAL,
+}
+
+object QuotaMeterHelper {
+    const val DEFAULT_DAILY_BUDGET = 250
+
+    fun fraction(used: Int, budget: Int): Float {
+        if (budget <= 0) return 0f
+        return (used.toFloat() / budget.toFloat()).coerceIn(0f, 1f)
+    }
+
+    fun level(used: Int, budget: Int): QuotaLevel {
+        val f = fraction(used, budget)
+        return when {
+            f >= 0.95f -> QuotaLevel.CRITICAL
+            f >= 0.75f -> QuotaLevel.WARNING
+            else -> QuotaLevel.NORMAL
+        }
+    }
+}
+
 object RequestCounter {
     private const val PREFS_NAME = "nextera_metrics"
     private const val KEY_DATE = "daily_request_date"
     private const val KEY_COUNT = "daily_request_count"
+    private const val KEY_BUDGET = "daily_request_budget"
 
     @Volatile
     private var delegate: DailyRequestCounter? = null
 
+    @Volatile
+    private var appPrefs: android.content.SharedPreferences? = null
+
     private val _todayCount = MutableStateFlow(0)
     val todayCount: StateFlow<Int> = _todayCount.asStateFlow()
+
+    private val _dailyBudget = MutableStateFlow(QuotaMeterHelper.DEFAULT_DAILY_BUDGET)
+    val dailyBudget: StateFlow<Int> = _dailyBudget.asStateFlow()
 
     fun init(context: Context) {
         if (delegate != null) return
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs = prefs
         val storage = object : DailyCounterStorage {
             override fun getDate(): String? = prefs.getString(KEY_DATE, null)
             override fun getCount(): Int = prefs.getInt(KEY_COUNT, 0)
@@ -70,6 +102,13 @@ object RequestCounter {
         val counter = DailyRequestCounter(storage)
         delegate = counter
         _todayCount.value = counter.currentCount()
+        _dailyBudget.value = prefs.getInt(KEY_BUDGET, QuotaMeterHelper.DEFAULT_DAILY_BUDGET).coerceAtLeast(10)
+    }
+
+    fun setDailyBudget(budget: Int) {
+        val clamped = budget.coerceIn(10, 5_000)
+        appPrefs?.edit()?.putInt(KEY_BUDGET, clamped)?.apply()
+        _dailyBudget.value = clamped
     }
 
     fun recordRequest() {

@@ -19,6 +19,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,6 +43,11 @@ import com.sarthi.app.agent.FileTaskStateStore
 import com.sarthi.app.chat.ChatDatabase
 import com.sarthi.app.chat.ChatScreen
 import com.sarthi.app.chat.ChatViewModel
+import com.sarthi.app.extras.ExtrasScreen
+import com.sarthi.app.extras.ExtrasViewModel
+import com.sarthi.app.extras.FileRemindersStore
+import com.sarthi.app.extras.FileRoutinesStore
+import com.sarthi.app.extras.ShareIntentHelper
 import com.sarthi.app.research.FileResearchStore
 import com.sarthi.app.research.ResearchScreen
 import com.sarthi.app.research.ResearchViewModel
@@ -50,6 +62,7 @@ import com.sarthi.app.ui.HomeScreen
 import com.sarthi.app.ui.LiveVoiceScreen
 import com.sarthi.app.ui.MainViewModel
 import com.sarthi.app.ui.ModelSettings
+import com.sarthi.app.ui.NexTeraParticleBackground
 import com.sarthi.app.ui.SarthiScreen
 import com.sarthi.app.ui.SarthiTheme
 import com.sarthi.app.ui.SettingsScreen
@@ -132,13 +145,46 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private val extrasViewModel: ExtrasViewModel by viewModels {
+        val modelPrefs = applicationContext.getSharedPreferences("nextera_model_prefs", MODE_PRIVATE)
+        ExtrasViewModel.Factory(
+            appContext = applicationContext,
+            apiKeyStore = EncryptedApiKeyStore.create(applicationContext),
+            routinesStore = FileRoutinesStore.create(applicationContext),
+            remindersStore = FileRemindersStore.create(applicationContext),
+            primaryModel = modelPrefs.getString("planner_model", GeminiRestClient.DEFAULT_PLANNER_MODEL)
+                ?: GeminiRestClient.DEFAULT_PLANNER_MODEL,
+            fallbackModel = modelPrefs.getString("fallback_model", GeminiRestClient.FALLBACK_PLANNER_MODEL)
+                ?: GeminiRestClient.FALLBACK_PLANNER_MODEL,
+        )
+    }
+
     private var pendingShortcutVoiceStart by mutableStateOf(false)
     private var openKeyboardRequest by mutableStateOf(0)
     private var pendingScreenShareConsent by mutableStateOf(0)
+    private var pendingSharedText by mutableStateOf<String?>(null)
+    private var pendingSharedImageUri by mutableStateOf<Uri?>(null)
+
+    private fun captureShareIntent(incoming: Intent?) {
+        if (incoming?.action != Intent.ACTION_SEND) return
+        val mime = incoming.type.orEmpty()
+        if (mime.startsWith("text/")) {
+            val formatted = ShareIntentHelper.formatSharedText(
+                incoming.getStringExtra(Intent.EXTRA_SUBJECT),
+                incoming.getStringExtra(Intent.EXTRA_TEXT),
+            )
+            if (formatted.isNotEmpty()) pendingSharedText = formatted
+        } else if (mime.startsWith("image/")) {
+            @Suppress("DEPRECATION")
+            val uri = incoming.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            if (uri != null) pendingSharedImageUri = uri
+        }
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        captureShareIntent(intent)
         if (isVoiceStartIntent(intent)) {
             pendingShortcutVoiceStart = true
         }
@@ -154,6 +200,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         RequestCounter.init(applicationContext)
+        captureShareIntent(intent)
         if (isVoiceStartIntent(intent)) {
             pendingShortcutVoiceStart = true
         }
@@ -172,6 +219,22 @@ class MainActivity : ComponentActivity() {
                 val shareStats by ScreenShareStateHolder.stats.collectAsStateWithLifecycle()
                 val voiceResultCard by VoiceSessionManager.latestResultCard.collectAsStateWithLifecycle()
                 val dailyRequestCount by RequestCounter.todayCount.collectAsStateWithLifecycle()
+                val dailyRequestBudget by RequestCounter.dailyBudget.collectAsStateWithLifecycle()
+                LaunchedEffect(pendingSharedText, pendingSharedImageUri) {
+                    val text = pendingSharedText
+                    val img = pendingSharedImageUri
+                    if (text != null || img != null) {
+                        if (text != null) {
+                            chatViewModel.onInputChanged(text)
+                            pendingSharedText = null
+                        }
+                        if (img != null) {
+                            chatViewModel.attachImage(this@MainActivity, img)
+                            pendingSharedImageUri = null
+                        }
+                        viewModel.openChat()
+                    }
+                }
                 val mediaProjectionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.StartActivityForResult(),
                 ) { result ->
@@ -364,9 +427,28 @@ class MainActivity : ComponentActivity() {
                     viewModel.navigateHome()
                 }
 
-                when (uiState.currentScreen) {
+                NexTeraParticleBackground(
+                    intensity = if (voiceState.isRunning) {
+                        0.9f + voiceState.audioLevel.coerceIn(0f, 1f) * 0.45f
+                    } else {
+                        1f
+                    },
+                ) {
+                AnimatedContent(
+                    targetState = uiState.currentScreen to voiceState.isRunning,
+                    transitionSpec = {
+                        val forward = targetState.first != SarthiScreen.HOME || (initialState.first == SarthiScreen.HOME && targetState.second)
+                        val slideOffset: (Int) -> Int = { fullWidth -> if (forward) fullWidth / 12 else -fullWidth / 12 }
+                        (fadeIn(animationSpec = tween(260)) + slideInHorizontally(animationSpec = tween(280), initialOffsetX = slideOffset))
+                            .togetherWith(
+                                fadeOut(animationSpec = tween(200)) + slideOutHorizontally(animationSpec = tween(220), targetOffsetX = { -slideOffset(it) }),
+                            )
+                    },
+                    label = "screenTransition",
+                ) { (screen, isVoiceRunning) ->
+                when (screen) {
                     SarthiScreen.HOME -> {
-                        if (voiceState.isRunning) {
+                        if (isVoiceRunning) {
                             LiveVoiceScreen(
                                 voiceState = voiceState,
                                 shareStats = shareStats,
@@ -380,7 +462,7 @@ class MainActivity : ComponentActivity() {
                                 onResumeTask = viewModel::resumeTask,
                                 onDiscardPausedTask = viewModel::discardPausedTask,
                                 onToggleMute = { VoiceSessionManager.toggleMute() },
-                                onEndVoice = { VoiceForegroundService.stop(this) },
+                                onEndVoice = { VoiceForegroundService.stop(this@MainActivity) },
                                 onOpenSettings = viewModel::openSettings,
                                 onOpenHistory = viewModel::openHistory,
                                 initialShowKeyboard = openKeyboardRequest > 0,
@@ -393,6 +475,7 @@ class MainActivity : ComponentActivity() {
                                 callingPermissionsGranted = callingPermissionsGranted,
                                 notificationsGranted = notificationsGranted,
                                 dailyRequestCount = dailyRequestCount,
+                                dailyRequestBudget = dailyRequestBudget,
                                 voiceState = voiceState,
                                 taskInput = uiState.taskInput,
                                 userReplyInput = uiState.userReplyInput,
@@ -400,7 +483,7 @@ class MainActivity : ComponentActivity() {
                                 latestResultCard = uiState.latestResultCard ?: voiceResultCard,
                                 pausedTask = uiState.persistedActiveTask,
                                 onStartVoice = startVoiceWithPermissions,
-                                onStopVoice = { VoiceForegroundService.stop(this) },
+                                onStopVoice = { VoiceForegroundService.stop(this@MainActivity) },
                                 onTaskInputChanged = viewModel::onTaskInputChanged,
                                 onUserReplyInputChanged = viewModel::onUserReplyInputChanged,
                                 onRunTask = viewModel::runTask,
@@ -411,6 +494,7 @@ class MainActivity : ComponentActivity() {
                                 onClearLog = viewModel::clearTaskLog,
                                 onOpenChat = viewModel::openChat,
                                 onOpenResearch = viewModel::openResearch,
+                                onOpenExtras = viewModel::openExtras,
                                 onCopyResult = copyResultText,
                                 onShareResult = shareResultText,
                                 onOpenResultLink = openSafeUrl,
@@ -488,6 +572,32 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    SarthiScreen.EXTRAS -> {
+                        val extrasState by extrasViewModel.uiState.collectAsStateWithLifecycle()
+                        ExtrasScreen(
+                            uiState = extrasState,
+                            dailyRequestCount = dailyRequestCount,
+                            dailyBudget = dailyRequestBudget,
+                            onBudgetInputChanged = extrasViewModel::onBudgetInputChanged,
+                            onSaveBudget = extrasViewModel::saveDailyBudget,
+                            onSummarizeNotifications = extrasViewModel::summarizeNotifications,
+                            onCopyText = copyResultText,
+                            onRoutineNameChanged = extrasViewModel::onRoutineNameChanged,
+                            onRoutineTriggerChanged = extrasViewModel::onRoutineTriggerChanged,
+                            onRoutineGoalChanged = extrasViewModel::onRoutineGoalChanged,
+                            onAddRoutine = extrasViewModel::addRoutine,
+                            onRunRoutine = { goal ->
+                                viewModel.retryGoal(goal)
+                                viewModel.navigateHome()
+                            },
+                            onDeleteRoutine = extrasViewModel::deleteRoutine,
+                            onReminderTitleChanged = extrasViewModel::onReminderTitleChanged,
+                            onAddReminder = extrasViewModel::addReminder,
+                            onDeleteReminder = extrasViewModel::deleteReminder,
+                            onBack = viewModel::navigateHome,
+                        )
+                    }
+
                     SarthiScreen.SETTINGS -> SettingsScreen(
                         uiState = uiState,
                         dailyRequestCount = dailyRequestCount,
@@ -517,6 +627,8 @@ class MainActivity : ComponentActivity() {
                         onOpenLink = openSafeUrl,
                         onBack = viewModel::navigateHome,
                     )
+                }
+                }
                 }
             }
         }
