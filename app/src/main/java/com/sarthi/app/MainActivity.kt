@@ -36,6 +36,9 @@ import com.sarthi.app.agent.FileTaskStateStore
 import com.sarthi.app.chat.ChatDatabase
 import com.sarthi.app.chat.ChatScreen
 import com.sarthi.app.chat.ChatViewModel
+import com.sarthi.app.research.FileResearchStore
+import com.sarthi.app.research.ResearchScreen
+import com.sarthi.app.research.ResearchViewModel
 import com.sarthi.app.data.EncryptedApiKeyStore
 import com.sarthi.app.data.FileKnowledgeStore
 import com.sarthi.app.gemini.GeminiRestClient
@@ -112,6 +115,19 @@ class MainActivity : ComponentActivity() {
             defaultModel = modelPrefs.getString("planner_model", GeminiRestClient.DEFAULT_PLANNER_MODEL)
                 ?: GeminiRestClient.DEFAULT_PLANNER_MODEL,
             defaultFallbackModel = modelPrefs.getString("fallback_model", GeminiRestClient.FALLBACK_PLANNER_MODEL)
+                ?: GeminiRestClient.FALLBACK_PLANNER_MODEL,
+        )
+    }
+
+    private val researchViewModel: ResearchViewModel by viewModels {
+        val modelPrefs = applicationContext.getSharedPreferences("nextera_model_prefs", MODE_PRIVATE)
+        ResearchViewModel.Factory(
+            appContext = applicationContext,
+            apiKeyStore = EncryptedApiKeyStore.create(applicationContext),
+            store = FileResearchStore.create(applicationContext),
+            primaryModel = modelPrefs.getString("planner_model", GeminiRestClient.DEFAULT_PLANNER_MODEL)
+                ?: GeminiRestClient.DEFAULT_PLANNER_MODEL,
+            fallbackModel = modelPrefs.getString("fallback_model", GeminiRestClient.FALLBACK_PLANNER_MODEL)
                 ?: GeminiRestClient.FALLBACK_PLANNER_MODEL,
         )
     }
@@ -394,6 +410,7 @@ class MainActivity : ComponentActivity() {
                                 onSubmitReply = viewModel::submitUserReply,
                                 onClearLog = viewModel::clearTaskLog,
                                 onOpenChat = viewModel::openChat,
+                                onOpenResearch = viewModel::openResearch,
                                 onCopyResult = copyResultText,
                                 onShareResult = shareResultText,
                                 onOpenResultLink = openSafeUrl,
@@ -446,6 +463,27 @@ class MainActivity : ComponentActivity() {
                             onDoThis = chatViewModel::runTaskFromChat,
                             onStop = chatViewModel::stopGenerating,
                             onStartVoice = startVoiceWithPermissions,
+                            onBack = viewModel::navigateHome,
+                        )
+                    }
+
+                    SarthiScreen.RESEARCH -> {
+                        val researchState by researchViewModel.uiState.collectAsStateWithLifecycle()
+                        ResearchScreen(
+                            uiState = researchState,
+                            dailyRequestCount = dailyRequestCount,
+                            onTopicChanged = researchViewModel::onTopicChanged,
+                            onQuestionCountChanged = researchViewModel::onQuestionCountChanged,
+                            onStartResearch = researchViewModel::startResearch,
+                            onCancelResearch = researchViewModel::cancelResearch,
+                            onSelectReport = researchViewModel::selectReport,
+                            onDeleteReport = researchViewModel::deleteReport,
+                            onExportMarkdown = researchViewModel::exportMarkdown,
+                            onExportPdf = researchViewModel::exportPdf,
+                            onOpenUrl = openSafeUrl,
+                            onOpenChromeSearch = { q ->
+                                openSafeUrl("https://www.google.com/search?q=${Uri.encode(q)}")
+                            },
                             onBack = viewModel::navigateHome,
                         )
                     }

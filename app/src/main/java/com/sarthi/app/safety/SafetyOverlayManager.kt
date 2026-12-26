@@ -212,6 +212,7 @@ class SafetyOverlayManager(
     }
 
     private fun hideExpandedPanelOnly() {
+        stopGlowAnimation()
         removeViewSafely(bottomBarContainer)
         bottomBarContainer = null
         bottomBarBackground = null
@@ -223,6 +224,7 @@ class SafetyOverlayManager(
     }
 
     private fun hideCollapsedBubbleInternal() {
+        stopGlowAnimation()
         stopPulseAnimation()
         snapAnimator?.cancel()
         snapAnimator = null
@@ -379,7 +381,7 @@ class SafetyOverlayManager(
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val closeBtn = TextView(context).apply {
-                text = "âœ•"
+                text = "✕"
                 setTextColor(Color.parseColor("#DCE8FF"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 setPadding(dp(10), dp(4), dp(6), dp(4))
@@ -418,7 +420,7 @@ class SafetyOverlayManager(
                 }
                 for (source in compact.sources) {
                     val chip = TextView(context).apply {
-                        text = "â†— ${source.title}"
+                        text = "↗ ${source.title}"
                         setTextColor(Color.parseColor("#E3ECFF"))
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                         setPadding(dp(10), dp(6), dp(10), dp(6))
@@ -474,7 +476,7 @@ class SafetyOverlayManager(
             )
             if (onOpenFullSearch != null) {
                 val openChromeBtn = TextView(context).apply {
-                    text = "Open in Chrome â†—"
+                    text = "Open in Chrome ↗"
                     setTextColor(Color.parseColor("#00E5FF"))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     paint.isFakeBoldText = true
@@ -603,7 +605,7 @@ class SafetyOverlayManager(
             collapsedBubbleBg = bg
 
             val orbLabel = TextView(context).apply {
-                text = "âœ¦"
+                text = "✦"
                 setTextColor(Color.parseColor("#80E5FF"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
                 gravity = Gravity.CENTER
@@ -742,6 +744,11 @@ class SafetyOverlayManager(
                     .alpha(1f)
                     .setDuration(200L)
                     .setInterpolator(OvershootInterpolator(1.2f))
+                    .withEndAction {
+                        if (lastAnimating && collapsedBubble === container) {
+                            startPulseAnimation()
+                        }
+                    }
                     .start()
             }.onFailure { error ->
                 Log.w(TAG, "Could not add floating bubble: ${error.javaClass.simpleName}")
@@ -762,7 +769,9 @@ class SafetyOverlayManager(
         if (bg != null) {
             if (lastAnimating) {
                 startGlowAnimation(bg)
-                startPulseAnimation()
+                if (collapsedBubble?.scaleX == 1f) {
+                    startPulseAnimation()
+                }
             } else {
                 stopGlowAnimation()
                 stopPulseAnimation()
@@ -775,7 +784,7 @@ class SafetyOverlayManager(
         if (dismissTargetView != null) return
         val size = dp(58)
         val view = TextView(context).apply {
-            text = "âœ•"
+            text = "✕"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             gravity = Gravity.CENTER
@@ -841,7 +850,7 @@ class SafetyOverlayManager(
             }
             barStatusText = status
 
-            val collapse = makeBarButton("â–¾") {
+            val collapse = makeBarButton("▾") {
                 isBarCollapsed = true
                 hideExpandedPanelOnly()
                 showOrUpdateCollapsedBubbleInternal()
@@ -865,17 +874,17 @@ class SafetyOverlayManager(
             }
             barCaptionText = caption
 
-            val screenBtn = makeBarButton("ðŸ“º Share") {
+            val screenBtn = makeBarButton("📺 Share") {
                 controlCallbacks?.onToggleScreenShare?.invoke()
             }
             screenShareBtn = screenBtn
 
-            val micBtn = makeBarButton("ðŸŽ™ Mic") {
+            val micBtn = makeBarButton("🎙 Mic") {
                 controlCallbacks?.onToggleMute?.invoke()
             }
             muteBtn = micBtn
 
-            val keyboardBtn = makeBarButton("âŒ¨") {
+            val keyboardBtn = makeBarButton("⌨") {
                 controlCallbacks?.onOpenKeyboard?.invoke()
             }
 
@@ -969,7 +978,7 @@ class SafetyOverlayManager(
         }
 
         screenShareBtn?.apply {
-            text = if (lastScreenSharing) "ðŸ“º Live" else "ðŸ“º Share"
+            text = if (lastScreenSharing) "📺 Live" else "📺 Share"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
@@ -979,7 +988,7 @@ class SafetyOverlayManager(
             }
         }
         muteBtn?.apply {
-            text = if (lastMuted) "ðŸ”‡ Off" else "ðŸŽ™ Mic"
+            text = if (lastMuted) "🔇 Off" else "🎙 Mic"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
@@ -988,7 +997,7 @@ class SafetyOverlayManager(
                 )
             }
         }
-        barStatusText?.text = "âœ¦ " + (lastStatus ?: if (lastScreenSharing) "Sharing" else if (lastMuted) "Muted" else "Listening")
+        barStatusText?.text = "✦ " + (lastStatus ?: if (lastScreenSharing) "Sharing" else if (lastMuted) "Muted" else "Listening")
         val cap = lastCaption
         barCaptionText?.apply {
             if (!cap.isNullOrBlank()) {
@@ -1228,6 +1237,10 @@ class SafetyOverlayManager(
             duration = 220L
             interpolator = DecelerateInterpolator()
             addUpdateListener { va ->
+                if (!view.isAttachedToWindow) {
+                    snapAnimator?.cancel()
+                    return@addUpdateListener
+                }
                 params.x = va.animatedValue as Int
                 runCatching { windowManager.updateViewLayout(view, params) }
             }

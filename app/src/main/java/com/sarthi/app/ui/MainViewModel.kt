@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 enum class SarthiScreen {
     HOME,
     CHAT,
+    RESEARCH,
     SETTINGS,
     HISTORY,
 }
@@ -105,6 +106,10 @@ class MainViewModel(
 
     fun openChat() {
         _uiState.update { it.copy(currentScreen = SarthiScreen.CHAT) }
+    }
+
+    fun openResearch() {
+        _uiState.update { it.copy(currentScreen = SarthiScreen.RESEARCH) }
     }
 
     fun openSettings() {

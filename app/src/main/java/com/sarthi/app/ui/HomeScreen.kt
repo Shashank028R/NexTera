@@ -63,6 +63,7 @@ fun HomeScreen(
     onSubmitReply: () -> Unit,
     onClearLog: () -> Unit,
     onOpenChat: () -> Unit,
+    onOpenResearch: () -> Unit,
     onCopyResult: (String) -> Unit,
     onShareResult: (String) -> Unit,
     onOpenResultLink: (String) -> Unit,
@@ -89,6 +90,9 @@ fun HomeScreen(
                 actions = {
                     TextButton(onClick = onOpenChat) {
                         Text("Chat")
+                    }
+                    TextButton(onClick = onOpenResearch) {
+                        Text("Research")
                     }
                     TextButton(onClick = onOpenHistory) {
                         Text("History")
