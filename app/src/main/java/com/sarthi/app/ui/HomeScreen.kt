@@ -29,8 +29,10 @@ import androidx.compose.ui.unit.dp
 fun HomeScreen(
     hasSavedKey: Boolean,
     isAccessibilityEnabled: Boolean,
+    notificationsGranted: Boolean,
     onOpenSettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
+    onRequestNotifications: () -> Unit,
 ) {
     Scaffold(
         topBar = {
@@ -128,6 +130,15 @@ fun HomeScreen(
                                 "Open Accessibility Settings"
                             },
                         )
+                    }
+                    if (!notificationsGranted) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onRequestNotifications,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Enable STOP Notification")
+                        }
                     }
                 }
             }

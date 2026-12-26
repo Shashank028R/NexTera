@@ -1,19 +1,24 @@
 package com.sarthi.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -49,12 +54,32 @@ class MainActivity : ComponentActivity() {
                 var enabledInSettings by remember {
                     mutableStateOf(SarthiAccessibilityService.isEnabledInSettings(this))
                 }
+                var notificationsGranted by remember {
+                    mutableStateOf(
+                        ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) == PackageManager.PERMISSION_GRANTED,
+                    )
+                }
+                val notificationLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission(),
+                ) { granted ->
+                    notificationsGranted = granted
+                    if (granted) {
+                        SarthiAccessibilityService.refreshOverlayNotification()
+                    }
+                }
                 val lifecycleOwner = LocalLifecycleOwner.current
 
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
                             enabledInSettings = SarthiAccessibilityService.isEnabledInSettings(this@MainActivity)
+                            notificationsGranted = ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) == PackageManager.PERMISSION_GRANTED
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
@@ -69,9 +94,13 @@ class MainActivity : ComponentActivity() {
                     SarthiScreen.HOME -> HomeScreen(
                         hasSavedKey = uiState.hasSavedKey,
                         isAccessibilityEnabled = serviceConnected || enabledInSettings,
+                        notificationsGranted = notificationsGranted,
                         onOpenSettings = viewModel::openSettings,
                         onOpenAccessibilitySettings = {
                             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        },
+                        onRequestNotifications = {
+                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         },
                     )
 

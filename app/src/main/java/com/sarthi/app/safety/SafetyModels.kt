@@ -1,0 +1,128 @@
+package com.sarthi.app.safety
+
+enum class ScrollDirection {
+    UP,
+    DOWN,
+    LEFT,
+    RIGHT;
+
+    companion object {
+        fun parse(raw: String): ScrollDirection? = when (raw.trim().lowercase()) {
+            "up" -> UP
+            "down" -> DOWN
+            "left" -> LEFT
+            "right" -> RIGHT
+            else -> null
+        }
+    }
+}
+
+sealed class AgentAction {
+    data object ReadScreen : AgentAction()
+    data class Tap(val id: Int) : AgentAction()
+    data class LongPress(val id: Int) : AgentAction()
+    data class TypeText(val id: Int, val text: String) : AgentAction()
+    data object PressEnter : AgentAction()
+    data class Scroll(val id: Int, val direction: ScrollDirection) : AgentAction()
+    data class Swipe(val x1: Int, val y1: Int, val x2: Int, val y2: Int) : AgentAction()
+    data object Back : AgentAction()
+    data object Home : AgentAction()
+    data object Recents : AgentAction()
+    data object Notifications : AgentAction()
+    data class OpenApp(val name: String) : AgentAction()
+    data class OpenSettings(val page: String) : AgentAction()
+    data class Wait(val ms: Long) : AgentAction()
+    data class AskUser(val question: String) : AgentAction()
+    data class Done(val summary: String) : AgentAction()
+
+    fun describeForUser(): String = when (this) {
+        ReadScreen -> "Read screen"
+        is Tap -> "Tap item #$id"
+        is LongPress -> "Long-press item #$id"
+        is TypeText -> "Type text into item #$id (${text.length} chars)"
+        PressEnter -> "Press Enter"
+        is Scroll -> "Scroll item #$id ${direction.name.lowercase()}"
+        is Swipe -> "Swipe from ($x1,$y1) to ($x2,$y2)"
+        Back -> "Navigate Back"
+        Home -> "Go Home"
+        Recents -> "Open Recents"
+        Notifications -> "Open Notifications"
+        is OpenApp -> "Open app \"$name\""
+        is OpenSettings -> "Open Settings ($page)"
+        is Wait -> "Wait ${ms}ms"
+        is AskUser -> "Ask user"
+        is Done -> "Finish task"
+    }
+}
+
+data class NodeTargetInfo(
+    val id: Int,
+    val packageName: String,
+    val className: String,
+    val text: String?,
+    val contentDescription: String?,
+    val hintText: String? = null,
+    val viewIdResourceName: String? = null,
+    val combinedChildLabels: String = "",
+    val isPassword: Boolean = false,
+    val isEditable: Boolean = false,
+    val isClickable: Boolean = false,
+) {
+    val hasVisibleLabel: Boolean
+        get() = !text.isNullOrBlank() ||
+            !contentDescription.isNullOrBlank() ||
+            !hintText.isNullOrBlank() ||
+            combinedChildLabels.isNotBlank()
+
+    /**
+     * All non-password labels associated with this node (used for safety keyword matching).
+     */
+    fun safetyLabelText(): String = buildList {
+        if (!isPassword) {
+            text?.takeIf { it.isNotBlank() }?.let(::add)
+        }
+        contentDescription?.takeIf { it.isNotBlank() }?.let(::add)
+        hintText?.takeIf { it.isNotBlank() }?.let(::add)
+        if (combinedChildLabels.isNotBlank()) add(combinedChildLabels)
+    }.joinToString(" ")
+
+    /**
+     * Display label for the confirmation card (never includes raw password values).
+     */
+    fun displayLabel(): String {
+        if (isPassword) return "[password field]"
+        return text?.trim()?.takeIf { it.isNotEmpty() }
+            ?: contentDescription?.trim()?.takeIf { it.isNotEmpty() }
+            ?: combinedChildLabels.trim().takeIf { it.isNotEmpty() }
+            ?: hintText?.trim()?.takeIf { it.isNotEmpty() }
+            ?: className.substringAfterLast('.').ifBlank { "button" }
+    }
+}
+
+data class SafetyContext(
+    val foregroundPackage: String,
+    val foregroundAppLabel: String,
+    val targetNode: NodeTargetInfo? = null,
+    val resolvedAppPackage: String? = null,
+    val resolvedAppLabel: String? = null,
+    val screenSummaryText: String = "",
+)
+
+sealed class SafetyDecision {
+    data object Allow : SafetyDecision()
+    data class Confirm(
+        val reason: String,
+        val appLabel: String,
+        val actionSummary: String,
+    ) : SafetyDecision()
+
+    data class Block(val reason: String) : SafetyDecision()
+}
+
+sealed class ActionResult {
+    data class Success(val message: String, val data: String? = null) : ActionResult()
+    data class Blocked(val reason: String) : ActionResult()
+    data class Denied(val reason: String) : ActionResult()
+    data class Cancelled(val reason: String) : ActionResult()
+    data class Error(val message: String) : ActionResult()
+}

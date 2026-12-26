@@ -29,6 +29,12 @@ data class RawScreenNode(
     val isScrollable: Boolean,
     val isPassword: Boolean,
     val children: List<RawScreenNode> = emptyList(),
+    val refTag: Int = -1,
+)
+
+data class IndexedScreenDump(
+    val dump: ScreenDump,
+    val refTagById: Map<Int, Int>,
 )
 
 data class RawScreenWindow(
@@ -71,17 +77,21 @@ class ScreenReader(
         explicitNulls = false
     }
 
+    fun read(windows: List<RawScreenWindow>): ScreenDump = readIndexed(windows).dump
+
     /**
      * Reads all interactive windows, rebuilds sequential node IDs (starting at 1),
      * filters to visible useful nodes, redacts password values, and enforces size caps.
+     * Returns both the compact dump and a guaranteed-aligned map of nodeId -> refTag.
      */
-    fun read(windows: List<RawScreenWindow>): ScreenDump {
+    fun readIndexed(windows: List<RawScreenWindow>): IndexedScreenDump {
         val foregroundPkg = resolveForegroundPackage(windows)
         val orderedWindows = windows
             .filter { it.root != null }
             .sortedByDescending { windowPriority(it) }
 
         val collected = mutableListOf<ScreenNode>()
+        val refMap = linkedMapOf<Int, Int>()
         var nextId = 1
         var truncated = false
 
@@ -117,6 +127,9 @@ class ScreenReader(
                 }
 
                 collected.add(node)
+                if (raw.refTag >= 0) {
+                    refMap[nextId] = raw.refTag
+                }
                 nextId++
             }
         }
@@ -131,20 +144,24 @@ class ScreenReader(
         if (encode(finalDump).length > maxJsonChars && collected.isNotEmpty()) {
             val trimmed = collected.toMutableList()
             while (trimmed.isNotEmpty()) {
-                trimmed.removeAt(trimmed.lastIndex)
+                val removed = trimmed.removeAt(trimmed.lastIndex)
+                refMap.remove(removed.id)
                 val candidate = ScreenDump(
                     foregroundPackage = foregroundPkg,
                     nodes = trimmed,
                     truncated = true,
                 )
                 if (encode(candidate).length <= maxJsonChars) {
-                    return candidate
+                    return IndexedScreenDump(candidate, refMap)
                 }
             }
-            return ScreenDump(foregroundPackage = foregroundPkg, nodes = emptyList(), truncated = true)
+            return IndexedScreenDump(
+                ScreenDump(foregroundPackage = foregroundPkg, nodes = emptyList(), truncated = true),
+                emptyMap(),
+            )
         }
 
-        return finalDump
+        return IndexedScreenDump(finalDump, refMap)
     }
 
     fun readJson(windows: List<RawScreenWindow>): String = encode(read(windows))

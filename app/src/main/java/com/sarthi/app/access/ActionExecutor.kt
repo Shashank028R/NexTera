@@ -1,0 +1,219 @@
+package com.sarthi.app.access
+
+import com.sarthi.app.safety.ActionResult
+import com.sarthi.app.safety.AgentAction
+import com.sarthi.app.safety.KillSwitchController
+import com.sarthi.app.safety.NodeTargetInfo
+import com.sarthi.app.safety.SafetyContext
+import com.sarthi.app.safety.SafetyDecision
+import com.sarthi.app.safety.SafetyGate
+import com.sarthi.app.safety.ScrollDirection
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+
+/**
+ * Result of resolving a target node before acting (freshness re-checked).
+ */
+sealed class TargetLookupResult {
+    data class Found(val info: NodeTargetInfo) : TargetLookupResult()
+    data class Missing(val error: String) : TargetLookupResult()
+}
+
+data class ResolvedAppInfo(
+    val packageName: String,
+    val label: String,
+)
+
+/**
+ * Platform-independent backend implemented by SarthiAccessibilityService
+ * (and faked in JVM unit tests).
+ */
+interface ActionBackend {
+    fun currentForegroundPackage(): String
+    fun appLabelForPackage(packageName: String): String
+    fun currentScreenSummaryText(): String
+    fun readScreenJson(): String
+    fun lookupFreshTarget(id: Int): TargetLookupResult
+    fun resolveLauncherApp(name: String): ResolvedAppInfo?
+
+    suspend fun performTap(id: Int): ActionResult
+    suspend fun performLongPress(id: Int): ActionResult
+    suspend fun performTypeText(id: Int, text: String): ActionResult
+    suspend fun performPressEnter(): ActionResult
+    suspend fun performScroll(id: Int, direction: ScrollDirection): ActionResult
+    suspend fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int): ActionResult
+    fun performGlobalBack(): Boolean
+    fun performGlobalHome(): Boolean
+    fun performGlobalRecents(): Boolean
+    fun performGlobalNotifications(): Boolean
+    fun launchApp(packageName: String, label: String): ActionResult
+    fun launchSettings(page: String): ActionResult
+}
+
+/**
+ * Executes every tool from architecture.md (except screenshot).
+ * Every action strictly passes through SafetyGate and respects KillSwitchController.
+ */
+class ActionExecutor(
+    private val backend: ActionBackend,
+    private val safetyGate: SafetyGate,
+    private val killSwitch: KillSwitchController,
+    private val confirmationHandler: suspend (SafetyDecision.Confirm) -> Boolean,
+    private val logEvent: (String) -> Unit = {},
+) {
+    suspend fun execute(action: AgentAction): ActionResult {
+        val startGeneration = killSwitch.currentGeneration()
+
+        // Wait respects cancellation cleanly.
+        if (action is AgentAction.Wait) {
+            val clamped = action.ms.coerceIn(0L, MAX_WAIT_MS)
+            return try {
+                delay(clamped)
+                if (killSwitch.isCancelledSince(startGeneration)) {
+                    ActionResult.Cancelled("Stopped by kill switch.")
+                } else {
+                    ActionResult.Success("Waited ${clamped}ms")
+                }
+            } catch (_: CancellationException) {
+                ActionResult.Cancelled("Stopped by kill switch.")
+            }
+        }
+
+        if (action is AgentAction.ReadScreen) {
+            return ActionResult.Success("Screen read", data = backend.readScreenJson())
+        }
+        if (action is AgentAction.AskUser) {
+            return ActionResult.Success(action.question)
+        }
+        if (action is AgentAction.Done) {
+            return ActionResult.Success(action.summary)
+        }
+
+        val fgPkg = backend.currentForegroundPackage()
+        val fgLabel = backend.appLabelForPackage(fgPkg)
+
+        // Re-check node target freshness BEFORE SafetyGate and BEFORE acting.
+        val targetInfo = when (action) {
+            is AgentAction.Tap -> lookupOrError(action.id)
+            is AgentAction.LongPress -> lookupOrError(action.id)
+            is AgentAction.TypeText -> lookupOrError(action.id)
+            is AgentAction.Scroll -> lookupOrError(action.id)
+            else -> null
+        }
+        if (targetInfo is Pair<*, *>) {
+            @Suppress("UNCHECKED_CAST")
+            val err = (targetInfo as Pair<NodeTargetInfo?, ActionResult.Error?>).second
+            if (err != null) return err
+        }
+        @Suppress("UNCHECKED_CAST")
+        val resolvedTarget = (targetInfo as? Pair<NodeTargetInfo?, ActionResult.Error?>)?.first
+
+        val resolvedApp = if (action is AgentAction.OpenApp) {
+            backend.resolveLauncherApp(action.name)
+                ?: return ActionResult.Error("App \"${action.name}\" not found.")
+        } else {
+            null
+        }
+
+        val safetyContext = SafetyContext(
+            foregroundPackage = fgPkg,
+            foregroundAppLabel = fgLabel,
+            targetNode = resolvedTarget,
+            resolvedAppPackage = resolvedApp?.packageName,
+            resolvedAppLabel = resolvedApp?.label,
+            screenSummaryText = backend.currentScreenSummaryText(),
+        )
+
+        when (val decision = safetyGate.evaluate(action, safetyContext)) {
+            is SafetyDecision.Block -> {
+                logEvent("Action BLOCKED: ${action.javaClass.simpleName}")
+                return ActionResult.Blocked(decision.reason)
+            }
+
+            is SafetyDecision.Confirm -> {
+                logEvent("Action CONFIRM requested: ${action.javaClass.simpleName}")
+                val approved = try {
+                    confirmationHandler(decision)
+                } catch (_: CancellationException) {
+                    return ActionResult.Cancelled("Stopped by kill switch.")
+                }
+                if (killSwitch.isCancelledSince(startGeneration)) {
+                    return ActionResult.Cancelled("Stopped by kill switch.")
+                }
+                if (!approved) {
+                    logEvent("Action DENIED: ${action.javaClass.simpleName}")
+                    return ActionResult.Denied("User denied or timed out: ${decision.actionSummary}")
+                }
+                // Re-verify target still exists after user confirmed (UI may have changed during 30s).
+                if (resolvedTarget != null) {
+                    val recheck = backend.lookupFreshTarget(resolvedTarget.id)
+                    if (recheck is TargetLookupResult.Missing) {
+                        return ActionResult.Error(recheck.error)
+                    }
+                }
+            }
+
+            SafetyDecision.Allow -> Unit
+        }
+
+        if (killSwitch.isCancelledSince(startGeneration)) {
+            return ActionResult.Cancelled("Stopped by kill switch.")
+        }
+
+        return dispatch(action, resolvedApp)
+    }
+
+    private fun lookupOrError(id: Int): Pair<NodeTargetInfo?, ActionResult.Error?> {
+        return when (val lookup = backend.lookupFreshTarget(id)) {
+            is TargetLookupResult.Found -> lookup.info to null
+            is TargetLookupResult.Missing -> null to ActionResult.Error(lookup.error)
+        }
+    }
+
+    private suspend fun dispatch(action: AgentAction, resolvedApp: ResolvedAppInfo?): ActionResult {
+        return when (action) {
+            is AgentAction.Tap -> backend.performTap(action.id)
+            is AgentAction.LongPress -> backend.performLongPress(action.id)
+            is AgentAction.TypeText -> backend.performTypeText(action.id, action.text)
+            AgentAction.PressEnter -> backend.performPressEnter()
+            is AgentAction.Scroll -> backend.performScroll(action.id, action.direction)
+            is AgentAction.Swipe -> backend.performSwipe(action.x1, action.y1, action.x2, action.y2)
+            AgentAction.Back -> if (backend.performGlobalBack()) {
+                ActionResult.Success("Navigated back")
+            } else {
+                ActionResult.Error("Global back failed")
+            }
+
+            AgentAction.Home -> if (backend.performGlobalHome()) {
+                ActionResult.Success("Went home")
+            } else {
+                ActionResult.Error("Global home failed")
+            }
+
+            AgentAction.Recents -> if (backend.performGlobalRecents()) {
+                ActionResult.Success("Opened recents")
+            } else {
+                ActionResult.Error("Global recents failed")
+            }
+
+            AgentAction.Notifications -> if (backend.performGlobalNotifications()) {
+                ActionResult.Success("Opened notifications")
+            } else {
+                ActionResult.Error("Global notifications failed")
+            }
+
+            is AgentAction.OpenApp -> {
+                val app = resolvedApp ?: return ActionResult.Error("App \"${action.name}\" not found.")
+                backend.launchApp(app.packageName, app.label)
+            }
+
+            is AgentAction.OpenSettings -> backend.launchSettings(action.page)
+            AgentAction.ReadScreen, is AgentAction.Wait, is AgentAction.AskUser, is AgentAction.Done ->
+                ActionResult.Error("Unsupported dispatch path")
+        }
+    }
+
+    companion object {
+        const val MAX_WAIT_MS = 10_000L
+    }
+}
