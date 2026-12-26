@@ -24,3 +24,7 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 -dontwarn javax.annotation.**
+
+# Room database
+-keep class * extends androidx.room.RoomDatabase
+-dontwarn androidx.room.paging.**

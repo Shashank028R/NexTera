@@ -1,0 +1,418 @@
+package com.sarthi.app.chat
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatScreen(
+    uiState: ChatUiState,
+    conversations: List<ConversationEntity>,
+    messages: List<ChatMessageEntity>,
+    onInputChanged: (String) -> Unit,
+    onSearchChanged: (String) -> Unit,
+    onSelectModel: (String) -> Unit,
+    onSelectConversation: (String) -> Unit,
+    onNewConversation: () -> Unit,
+    onRenameConversation: (String, String) -> Unit,
+    onDeleteConversation: (String) -> Unit,
+    onAttachImage: (android.content.Context, android.net.Uri) -> Unit,
+    onClearImage: () -> Unit,
+    onSend: () -> Unit,
+    onDoThis: () -> Unit,
+    onStop: () -> Unit,
+    onStartVoice: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
+    var showConversationsSheet by remember { mutableStateOf(false) }
+    var showModelMenu by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<ConversationEntity?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            onAttachImage(context, uri)
+        }
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    if (renameTarget != null) {
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename chat") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    label = { Text("Title") },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        renameTarget?.let { onRenameConversation(it.id, renameDraft) }
+                        renameTarget = null
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showConversationsSheet) {
+        AlertDialog(
+            onDismissRequest = { showConversationsSheet = false },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Chats")
+                    TextButton(
+                        onClick = {
+                            onNewConversation()
+                            showConversationsSheet = false
+                        },
+                    ) { Text("+ New") }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = uiState.searchQuery,
+                        onValueChange = onSearchChanged,
+                        placeholder = { Text("Search chats…") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    LazyColumn(modifier = Modifier.height(260.dp)) {
+                        items(conversations, key = { it.id }) { conv ->
+                            val selected = conv.id == uiState.activeConversationId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onSelectConversation(conv.id)
+                                        showConversationsSheet = false
+                                    }
+                                    .background(
+                                        if (selected) MaterialTheme.colorScheme.secondaryContainer
+                                        else MaterialTheme.colorScheme.surface,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = conv.title,
+                                    maxLines = 1,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = {
+                                        renameTarget = conv
+                                        renameDraft = conv.title
+                                    },
+                                ) { Text("Edit") }
+                                TextButton(onClick = { onDeleteConversation(conv.id) }) {
+                                    Text("Del", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showConversationsSheet = false }) { Text("Close") }
+            },
+        )
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        conversations.firstOrNull { it.id == uiState.activeConversationId }?.title ?: "Chat",
+                        maxLines = 1,
+                    )
+                },
+                navigationIcon = {
+                    TextButton(onClick = onBack) { Text("Back") }
+                },
+                actions = {
+                    TextButton(onClick = { showConversationsSheet = true }) { Text("Chats") }
+                    TextButton(onClick = { showModelMenu = true }) {
+                        Text(if (uiState.selectedModel.contains("lite")) "Lite" else "Flash")
+                    }
+                    DropdownMenu(
+                        expanded = showModelMenu,
+                        onDismissRequest = { showModelMenu = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("gemini-3.5-flash-lite (Fast)") },
+                            onClick = {
+                                onSelectModel("gemini-3.5-flash-lite")
+                                showModelMenu = false
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("gemini-3.8-flash (Fallback / Deeper)") },
+                            onClick = {
+                                onSelectModel("gemini-3.8-flash")
+                                showModelMenu = false
+                            },
+                        )
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .imePadding(),
+        ) {
+            uiState.statusNotice?.let { notice ->
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (messages.isEmpty()) {
+                    item {
+                        Text(
+                            text = "Ask anything, attach an image, start voice, or tap \"Do this\" to run a phone task right here. Voice and text share this history.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+                items(messages, key = { it.id }) { msg ->
+                    val isUser = msg.role == "user"
+                    val isTask = msg.role == "task"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+                    ) {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = when {
+                                    isUser -> MaterialTheme.colorScheme.primaryContainer
+                                    isTask -> MaterialTheme.colorScheme.tertiaryContainer
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                },
+                            ),
+                            modifier = Modifier.fillMaxWidth(if (isUser) 0.85f else 0.94f),
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                if (msg.source == "voice" || msg.hasImage || isTask) {
+                                    Text(
+                                        text = buildString {
+                                            if (msg.source == "voice") append("🎤 Voice ")
+                                            if (msg.hasImage) append("📷 Image ")
+                                            if (isTask) append("⚙ Task ")
+                                        }.trim(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                }
+                                if (msg.role == "model") {
+                                    MarkdownTextContent(msg.text)
+                                } else {
+                                    Text(msg.text, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Attached image indicator
+            uiState.attachedImageName?.let { label ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("📷 $label", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onClearImage) { Text("Remove") }
+                }
+            }
+
+            // Composer bar
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = uiState.inputText,
+                        onValueChange = onInputChanged,
+                        placeholder = { Text("Message or task…") },
+                        maxLines = 3,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (uiState.isGenerating || uiState.isTaskRunning) {
+                        Button(onClick = onStop) { Text("Stop") }
+                    } else {
+                        Button(
+                            onClick = onSend,
+                            enabled = uiState.inputText.isNotBlank(),
+                        ) { Text("Send") }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("📷 Photo") }
+                    OutlinedButton(
+                        onClick = onStartVoice,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("🎙 Voice") }
+                    OutlinedButton(
+                        onClick = onDoThis,
+                        enabled = uiState.inputText.isNotBlank() && !uiState.isTaskRunning,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Do this") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownTextContent(markdown: String) {
+    val blocks = remember(markdown) { ChatMarkdownParser.parse(markdown) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (block in blocks) {
+            when (block) {
+                is MarkdownBlock.Heading -> Text(
+                    text = block.text,
+                    style = when (block.level) {
+                        1 -> MaterialTheme.typography.titleMedium
+                        2 -> MaterialTheme.typography.titleSmall
+                        else -> MaterialTheme.typography.labelLarge
+                    },
+                    fontWeight = FontWeight.Bold,
+                )
+
+                is MarkdownBlock.CodeBlock -> Surface(
+                    color = MaterialTheme.colorScheme.background.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = block.code,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(8.dp),
+                    )
+                }
+
+                is MarkdownBlock.Bullet -> Row(modifier = Modifier.fillMaxWidth()) {
+                    Text("•", modifier = Modifier.width(14.dp), style = MaterialTheme.typography.bodyMedium)
+                    Text(block.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                }
+
+                is MarkdownBlock.Paragraph -> Text(
+                    text = block.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+    }
+}

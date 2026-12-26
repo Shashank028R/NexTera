@@ -31,6 +31,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sarthi.app.access.SarthiAccessibilityService
 import com.sarthi.app.agent.AndroidInterruptChecker
 import com.sarthi.app.agent.FileTaskStateStore
+import com.sarthi.app.chat.ChatDatabase
+import com.sarthi.app.chat.ChatScreen
+import com.sarthi.app.chat.ChatViewModel
 import com.sarthi.app.data.EncryptedApiKeyStore
 import com.sarthi.app.data.FileKnowledgeStore
 import com.sarthi.app.gemini.GeminiRestClient
@@ -88,6 +91,24 @@ class MainActivity : ComponentActivity() {
                     .apply()
             },
             logEvent = { message -> Log.i(TAG, message) },
+        )
+    }
+
+    private val chatViewModel: ChatViewModel by viewModels {
+        val modelPrefs = applicationContext.getSharedPreferences("nextera_model_prefs", MODE_PRIVATE)
+        ChatViewModel.Factory(
+            dao = ChatDatabase.getInstance(applicationContext).chatDao(),
+            apiKeyStore = EncryptedApiKeyStore.create(applicationContext),
+            knowledgeStore = FileKnowledgeStore.create(applicationContext),
+            taskStateStore = FileTaskStateStore.create(applicationContext),
+            interruptChecker = AndroidInterruptChecker(
+                context = applicationContext,
+                userTouchedFlag = { SarthiAccessibilityService.consumeUserTouchFlag() },
+            ),
+            defaultModel = modelPrefs.getString("planner_model", GeminiRestClient.DEFAULT_PLANNER_MODEL)
+                ?: GeminiRestClient.DEFAULT_PLANNER_MODEL,
+            defaultFallbackModel = modelPrefs.getString("fallback_model", GeminiRestClient.FALLBACK_PLANNER_MODEL)
+                ?: GeminiRestClient.FALLBACK_PLANNER_MODEL,
         )
     }
 
@@ -336,6 +357,7 @@ class MainActivity : ComponentActivity() {
                                 onDiscardPausedTask = viewModel::discardPausedTask,
                                 onSubmitReply = viewModel::submitUserReply,
                                 onClearLog = viewModel::clearTaskLog,
+                                onOpenChat = viewModel::openChat,
                                 onCopyResult = copyResultText,
                                 onShareResult = shareResultText,
                                 onOpenResultLink = openSafeUrl,
@@ -365,6 +387,31 @@ class MainActivity : ComponentActivity() {
                                 },
                             )
                         }
+                    }
+
+                    SarthiScreen.CHAT -> {
+                        val chatState by chatViewModel.uiState.collectAsStateWithLifecycle()
+                        val chatConversations by chatViewModel.conversations.collectAsStateWithLifecycle()
+                        val chatMessages by chatViewModel.messages.collectAsStateWithLifecycle()
+                        ChatScreen(
+                            uiState = chatState,
+                            conversations = chatConversations,
+                            messages = chatMessages,
+                            onInputChanged = chatViewModel::onInputChanged,
+                            onSearchChanged = chatViewModel::onSearchQueryChanged,
+                            onSelectModel = chatViewModel::selectModel,
+                            onSelectConversation = chatViewModel::selectConversation,
+                            onNewConversation = chatViewModel::createNewConversation,
+                            onRenameConversation = chatViewModel::renameConversation,
+                            onDeleteConversation = chatViewModel::deleteConversation,
+                            onAttachImage = chatViewModel::attachImage,
+                            onClearImage = chatViewModel::clearAttachedImage,
+                            onSend = chatViewModel::sendMessage,
+                            onDoThis = chatViewModel::runTaskFromChat,
+                            onStop = chatViewModel::stopGenerating,
+                            onStartVoice = startVoiceWithPermissions,
+                            onBack = viewModel::navigateHome,
+                        )
                     }
 
                     SarthiScreen.SETTINGS -> SettingsScreen(

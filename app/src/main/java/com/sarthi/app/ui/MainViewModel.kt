@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 
 enum class SarthiScreen {
     HOME,
+    CHAT,
     SETTINGS,
     HISTORY,
 }
@@ -101,6 +102,10 @@ class MainViewModel(
     private val fallbackKillSwitch = KillSwitchController()
     private var activeTaskJob: Job? = null
     private var pendingUserReply: CompletableDeferred<String?>? = null
+
+    fun openChat() {
+        _uiState.update { it.copy(currentScreen = SarthiScreen.CHAT) }
+    }
 
     fun openSettings() {
         _uiState.update {

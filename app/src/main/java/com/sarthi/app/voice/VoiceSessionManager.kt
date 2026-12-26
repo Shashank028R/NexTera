@@ -13,6 +13,10 @@ import com.sarthi.app.agent.SubtaskPlanner
 import com.sarthi.app.agent.TaskRunner
 import com.sarthi.app.agent.TaskStatus
 import com.sarthi.app.agent.TaskUiState
+import com.sarthi.app.chat.ChatContextBuilder
+import com.sarthi.app.chat.ChatDatabase
+import com.sarthi.app.chat.ChatMessageEntity
+import com.sarthi.app.chat.ConversationEntity
 import com.sarthi.app.data.EncryptedApiKeyStore
 import com.sarthi.app.data.FileKnowledgeStore
 import com.sarthi.app.data.KnowledgeFormatter
@@ -857,6 +861,63 @@ object VoiceSessionManager {
                 lastUserTranscript = "",
                 lastModelTranscript = "",
             )
+        }
+        persistVoiceTurnsToRoom(userText, modelText)
+    }
+
+    private fun persistVoiceTurnsToRoom(userText: String, modelText: String) {
+        val ctx = appContext ?: return
+        scope.launch {
+            runCatching {
+                val dao = ChatDatabase.getInstance(ctx).chatDao()
+                val now = System.currentTimeMillis()
+                val existing = dao.getLatestConversation()
+                val convId = if (existing != null) {
+                    if (existing.title == "New chat" && userText.isNotEmpty()) {
+                        dao.renameConversation(existing.id, ChatContextBuilder.deriveConversationTitle(userText), now)
+                    } else {
+                        dao.touchConversation(existing.id, now)
+                    }
+                    existing.id
+                } else {
+                    val newId = java.util.UUID.randomUUID().toString()
+                    val title = ChatContextBuilder.deriveConversationTitle(userText.ifEmpty { "Voice chat" })
+                    dao.upsertConversation(
+                        ConversationEntity(
+                            id = newId,
+                            title = title,
+                            modelId = GeminiRestClient.DEFAULT_PLANNER_MODEL,
+                            createdAtMs = now,
+                            updatedAtMs = now,
+                        ),
+                    )
+                    newId
+                }
+                if (userText.isNotEmpty()) {
+                    dao.upsertMessage(
+                        ChatMessageEntity(
+                            id = java.util.UUID.randomUUID().toString(),
+                            conversationId = convId,
+                            role = "user",
+                            text = userText,
+                            source = "voice",
+                            createdAtMs = now,
+                        ),
+                    )
+                }
+                if (modelText.isNotEmpty()) {
+                    dao.upsertMessage(
+                        ChatMessageEntity(
+                            id = java.util.UUID.randomUUID().toString(),
+                            conversationId = convId,
+                            role = "model",
+                            text = modelText,
+                            source = "voice",
+                            createdAtMs = now + 1,
+                        ),
+                    )
+                }
+            }
         }
     }
 

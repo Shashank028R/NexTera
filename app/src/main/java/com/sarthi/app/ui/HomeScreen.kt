@@ -62,6 +62,7 @@ fun HomeScreen(
     onDiscardPausedTask: () -> Unit,
     onSubmitReply: () -> Unit,
     onClearLog: () -> Unit,
+    onOpenChat: () -> Unit,
     onCopyResult: (String) -> Unit,
     onShareResult: (String) -> Unit,
     onOpenResultLink: (String) -> Unit,
@@ -86,6 +87,9 @@ fun HomeScreen(
             TopAppBar(
                 title = { Text("NexTera") },
                 actions = {
+                    TextButton(onClick = onOpenChat) {
+                        Text("Chat")
+                    }
                     TextButton(onClick = onOpenHistory) {
                         Text("History")
                     }

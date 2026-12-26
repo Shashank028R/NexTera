@@ -77,6 +77,13 @@ sealed class GroundedSearchResult {
     ) : GroundedSearchResult()
 }
 
+sealed class StreamChatEvent {
+    data class Delta(val text: String) : StreamChatEvent()
+    data class ModelSwitched(val model: String, val reason: String) : StreamChatEvent()
+    data class Completed(val fullText: String, val modelUsed: String) : StreamChatEvent()
+    data class Error(val message: String) : StreamChatEvent()
+}
+
 interface GeminiPlannerClient {
     suspend fun generateNextStep(
         apiKey: String,
@@ -303,6 +310,204 @@ class GeminiRestClient(
             val detail = e.message?.takeIf { it.isNotBlank() } ?: "Unable to reach server."
             GroundedSearchResult.Failure("Network error: $detail", isRetryable = false)
         }
+    }
+
+    /**
+     * Streams chat replies using `POST /v1beta/models/{model}:streamGenerateContent?alt=sse`.
+     * Automatically falls back to [fallbackModel] on HTTP 429 / 5xx / timeout before emitting deltas.
+     */
+    fun streamChatReply(
+        apiKey: String,
+        model: String,
+        fallbackModel: String,
+        systemInstruction: String,
+        contents: JsonArray,
+    ): kotlinx.coroutines.flow.Flow<StreamChatEvent> = kotlinx.coroutines.flow.flow {
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isEmpty()) {
+            emit(StreamChatEvent.Error("API key is not configured."))
+            return@flow
+        }
+
+        val payload = buildJsonObject {
+            putJsonObject("systemInstruction") {
+                putJsonArray("parts") {
+                    add(buildJsonObject { put("text", systemInstruction) })
+                }
+            }
+            put("contents", contents)
+            val think = preferredThinkingLevel(model)
+            if (think != null) {
+                putJsonObject("generationConfig") {
+                    putJsonObject("thinkingConfig") {
+                        put("thinkingLevel", think)
+                    }
+                }
+            }
+        }
+
+        val first = runSseStream(trimmedKey, model, payload) { chunk -> emit(StreamChatEvent.Delta(chunk)) }
+        if (first.shouldFallback && fallbackModel.isNotBlank() && fallbackModel != model) {
+            emit(StreamChatEvent.ModelSwitched(fallbackModel, first.errorMessage ?: "Fallback triggered"))
+            val fbPayload = buildJsonObject {
+                putJsonObject("systemInstruction") {
+                    putJsonArray("parts") {
+                        add(buildJsonObject { put("text", systemInstruction) })
+                    }
+                }
+                put("contents", contents)
+                val fbThink = preferredThinkingLevel(fallbackModel)
+                if (fbThink != null) {
+                    putJsonObject("generationConfig") {
+                        putJsonObject("thinkingConfig") {
+                            put("thinkingLevel", fbThink)
+                        }
+                    }
+                }
+            }
+            val second = runSseStream(trimmedKey, fallbackModel, fbPayload) { chunk -> emit(StreamChatEvent.Delta(chunk)) }
+            if (second.errorMessage != null) {
+                emit(StreamChatEvent.Error(second.errorMessage))
+            } else {
+                emit(StreamChatEvent.Completed(second.fullText, fallbackModel))
+            }
+        } else if (first.errorMessage != null) {
+            emit(StreamChatEvent.Error(first.errorMessage))
+        } else {
+            emit(StreamChatEvent.Completed(first.fullText, model))
+        }
+    }
+
+    private data class SseOutcome(
+        val fullText: String,
+        val errorMessage: String? = null,
+        val shouldFallback: Boolean = false,
+    )
+
+    private suspend fun runSseStream(
+        apiKey: String,
+        model: String,
+        payload: JsonObject,
+        onDelta: suspend (String) -> Unit,
+    ): SseOutcome = withContext(Dispatchers.IO) {
+        RequestCounter.recordRequest()
+        val url = "${baseUrl.trimEnd('/')}/v1beta/models/$model:streamGenerateContent?alt=sse"
+        val body = json.encodeToString(payload).toRequestBody(JSON_MEDIA_TYPE)
+        val request = Request.Builder()
+            .url(url)
+            .post(body)
+            .header(API_KEY_HEADER, apiKey)
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .build()
+
+        val call = client.newCall(request)
+        val acc = StringBuilder()
+        var emittedAny = false
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    val errBody = response.body?.string().orEmpty()
+                    val retryable = response.code == 429 || response.code in 500..504
+                    return@withContext SseOutcome(
+                        fullText = "",
+                        errorMessage = formatHttpError(response.code, errBody),
+                        shouldFallback = retryable,
+                    )
+                }
+                val source = response.body?.source()
+                    ?: return@withContext SseOutcome("", "Empty streaming response.")
+                while (!source.exhausted()) {
+                    if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) {
+                        call.cancel()
+                        break
+                    }
+                    val line = source.readUtf8Line() ?: break
+                    val chunk = parseSseDataLine(line)
+                    if (!chunk.isNullOrEmpty()) {
+                        emittedAny = true
+                        acc.append(chunk)
+                        onDelta(chunk)
+                    }
+                }
+                SseOutcome(fullText = acc.toString())
+            }
+        } catch (e: java.net.SocketTimeoutException) {
+            SseOutcome(
+                fullText = acc.toString(),
+                errorMessage = "Timed out waiting for $model.",
+                shouldFallback = !emittedAny,
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            call.cancel()
+            throw e
+        } catch (e: IOException) {
+            val detail = e.message?.takeIf { it.isNotBlank() } ?: "Unable to reach server."
+            SseOutcome(fullText = acc.toString(), errorMessage = "Network error: $detail")
+        }
+    }
+
+    internal fun parseSseDataLine(line: String): String? {
+        val trimmed = line.trim()
+        if (!trimmed.startsWith("data:")) return null
+        val jsonPayload = trimmed.removePrefix("data:").trim()
+        if (jsonPayload.isEmpty() || jsonPayload == "[DONE]") return null
+        return runCatching {
+            val root = json.parseToJsonElement(jsonPayload).jsonObject
+            val parts = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                ?.get("content")?.jsonObject?.get("parts")?.jsonArray ?: return null
+            parts.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                if (obj["thought"]?.jsonPrimitive?.contentOrNull == "true") return@mapNotNull null
+                obj["text"]?.jsonPrimitive?.contentOrNull
+            }.joinToString("").takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    suspend fun summarizeChatHistory(
+        apiKey: String,
+        existingSummary: String,
+        oldTurnsText: String,
+        model: String = DEFAULT_PLANNER_MODEL,
+    ): String? = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank() || oldTurnsText.isBlank()) return@withContext null
+        RequestCounter.recordRequest()
+        val prompt = buildString {
+            if (existingSummary.isNotBlank()) {
+                append("Existing summary:\n$existingSummary\n\n")
+            }
+            append("Add these older turns into a concise factual summary (max 6 short bullet lines):\n$oldTurnsText")
+        }
+        val payload = buildJsonObject {
+            putJsonArray("contents") {
+                add(
+                    buildJsonObject {
+                        put("role", "user")
+                        putJsonArray("parts") { add(buildJsonObject { put("text", prompt) }) }
+                    },
+                )
+            }
+            putJsonObject("generationConfig") {
+                putJsonObject("thinkingConfig") { put("thinkingLevel", "low") }
+            }
+        }
+        val url = "${baseUrl.trimEnd('/')}/v1beta/models/$model:generateContent"
+        val request = Request.Builder()
+            .url(url)
+            .post(json.encodeToString(payload).toRequestBody(JSON_MEDIA_TYPE))
+            .header(API_KEY_HEADER, apiKey.trim())
+            .header("Content-Type", "application/json")
+            .build()
+        runCatching {
+            client.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                    ?.get("content")?.jsonObject?.get("parts")?.jsonArray
+                    ?.mapNotNull { (it as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull }
+                    ?.joinToString("\n")?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }.getOrNull()
     }
 
     internal fun parseGroundedSearchResponse(query: String, bodyString: String): GroundedSearchResult {
