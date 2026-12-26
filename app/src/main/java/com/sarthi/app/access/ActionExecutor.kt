@@ -36,9 +36,13 @@ interface ActionBackend {
     fun readNotificationsJson(): ActionResult = ActionResult.Error("Notification reading not supported.")
     fun lookupFreshTarget(id: Int): TargetLookupResult
     fun resolveLauncherApp(name: String): ResolvedAppInfo?
+    fun resolveContact(query: String): ContactLookupResult =
+        ContactLookupResult.PermissionMissing("Contact lookup not supported.")
 
     suspend fun performScreenshot(): ActionResult = ActionResult.Error("Screenshot not supported.")
     suspend fun performHighlight(id: Int, label: String?): ActionResult = ActionResult.Error("Highlight not supported.")
+    fun performCall(number: String, displayName: String?): ActionResult =
+        ActionResult.Error("Calling not supported.")
     suspend fun performTap(id: Int): ActionResult
     suspend fun performLongPress(id: Int): ActionResult
     suspend fun performTypeText(id: Int, text: String): ActionResult
@@ -119,12 +123,36 @@ class ActionExecutor(
             null
         }
 
+        val resolvedCall = if (action is AgentAction.CallContact) {
+            when (val lookup = backend.resolveContact(action.target)) {
+                is ContactLookupResult.Found -> lookup.contact
+                is ContactLookupResult.PermissionMissing -> return ActionResult.Error(lookup.message)
+                is ContactLookupResult.NotFound ->
+                    return ActionResult.Error("No contact found matching \"${lookup.query}\".")
+                is ContactLookupResult.Ambiguous -> {
+                    val options = lookup.candidates.joinToString(", ") {
+                        if (!it.name.isNullOrBlank()) "${it.name} (${it.number})" else it.number
+                    }
+                    return ActionResult.Error(
+                        "Multiple contacts match \"${action.target}\": $options. Ask the user which one to call.",
+                    )
+                }
+            }
+        } else {
+            null
+        }
+
+        val callLabel = resolvedCall?.let {
+            if (!it.name.isNullOrBlank()) "${it.name} (${it.number})" else it.number
+        }
+
         val safetyContext = SafetyContext(
             foregroundPackage = fgPkg,
             foregroundAppLabel = fgLabel,
             targetNode = resolvedTarget,
             resolvedAppPackage = resolvedApp?.packageName,
             resolvedAppLabel = resolvedApp?.label,
+            resolvedCallLabel = callLabel,
             screenSummaryText = backend.currentScreenSummaryText(),
         )
 
@@ -164,7 +192,7 @@ class ActionExecutor(
             return ActionResult.Cancelled("Stopped by kill switch.")
         }
 
-        return dispatch(action, resolvedApp)
+        return dispatch(action, resolvedApp, resolvedCall)
     }
 
     private fun lookupOrError(id: Int): Pair<NodeTargetInfo?, ActionResult.Error?> {
@@ -174,7 +202,11 @@ class ActionExecutor(
         }
     }
 
-    private suspend fun dispatch(action: AgentAction, resolvedApp: ResolvedAppInfo?): ActionResult {
+    private suspend fun dispatch(
+        action: AgentAction,
+        resolvedApp: ResolvedAppInfo?,
+        resolvedCall: ResolvedContact?,
+    ): ActionResult {
         return when (action) {
             AgentAction.ReadNotifications -> backend.readNotificationsJson()
             AgentAction.Screenshot -> backend.performScreenshot()
@@ -215,6 +247,11 @@ class ActionExecutor(
             }
 
             is AgentAction.OpenSettings -> backend.launchSettings(action.page)
+            is AgentAction.CallContact -> {
+                val contact = resolvedCall
+                    ?: return ActionResult.Error("Could not resolve contact \"${action.target}\".")
+                backend.performCall(contact.number, contact.name)
+            }
             AgentAction.ReadScreen, is AgentAction.Wait, is AgentAction.AskUser, is AgentAction.Done ->
                 ActionResult.Error("Unsupported dispatch path")
         }

@@ -43,6 +43,7 @@ fun HomeScreen(
     hasSavedKey: Boolean,
     isAccessibilityEnabled: Boolean,
     isNotificationAccessEnabled: Boolean,
+    callingPermissionsGranted: Boolean,
     notificationsGranted: Boolean,
     voiceState: VoiceUiState,
     taskInput: String,
@@ -63,6 +64,7 @@ fun HomeScreen(
     onOpenHistory: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationAccessSettings: () -> Unit,
+    onRequestCallingPermissions: () -> Unit,
     onRequestNotifications: () -> Unit,
 ) {
     val isActive = taskState.status == TaskStatus.RUNNING || taskState.status == TaskStatus.ASKING_USER
@@ -193,6 +195,15 @@ fun HomeScreen(
                         "Enable Notification Access (Read Notifications)"
                     },
                 )
+            }
+
+            if (!callingPermissionsGranted) {
+                OutlinedButton(
+                    onClick = onRequestCallingPermissions,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Enable Calling (Contacts & Phone)")
+                }
             }
 
             // Live voice card

@@ -444,6 +444,18 @@ object VoiceSessionManager {
                     }
                 }
 
+                "call_contact" -> {
+                    val target = call.args["target"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (target.isEmpty()) {
+                        buildJsonObject {
+                            put("status", "error")
+                            put("message", "target contact name or number is required")
+                        }
+                    } else {
+                        toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.CallContact(target)))
+                    }
+                }
+
                 "screenshot" -> {
                     when (val result = SarthiAccessibilityService.captureScreenFrameForLive()) {
                         is ActionResult.Success -> {

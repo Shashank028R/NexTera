@@ -58,6 +58,7 @@ object LiveProtocol {
         - If screen sharing is OFF and the user asks "what is on my screen" or to describe an image, call screenshot() first so you actually see the screen.
         - If the user asks to check, read, or describe their notifications (e.g., "what are my notifications?", "meri notifications batao"), call read_notifications() and briefly summarize the important ones in the user's language. Note if protected banking/OTP notifications were hidden or if Notification Access needs to be enabled.
         - If the user asks "show me where X is" or "show me the X setting", call start_task(goal) instructing it to FIND X and call highlight(id, label) instead of opening X directly.
+        - If the user asks to call someone or dial a number (e.g., "call Mom", "Rahul ko call karo", "dial 9876543210"), call call_contact(target) directly. NEVER refuse or tell them to dial manually. Note that calling always shows an on-screen Allow/Deny confirmation card first.
         - For simple instant commands (opening an app, going back, going home), call open_app(name), back(), or home().
         - When the user says "stop", "ruko", "band karo", or "cancel", call stop_task() immediately.
         - Call task_status() when the user asks how the task is going.
@@ -70,6 +71,7 @@ object LiveProtocol {
         "stop_task",
         "task_status",
         "read_notifications",
+        "call_contact",
         "screenshot",
         "open_app",
         "back",
@@ -101,6 +103,22 @@ object LiveProtocol {
                     add(noArgDecl("stop_task", "Immediately stop any active phone task (kill switch)."))
                     add(noArgDecl("task_status", "Get current status and latest step of the background phone task."))
                     add(noArgDecl("read_notifications", "Read active phone notifications (app, title, text) and describe them. Protected banking/UPI/password notifications and OTP/PIN codes are hidden automatically."))
+                    add(
+                        buildJsonObject {
+                            put("name", "call_contact")
+                            put("description", "Look up a contact by name or phone number and place a call. Always triggers an on-screen SafetyGate Allow/Deny confirmation card before calling.")
+                            putJsonObject("parameters") {
+                                put("type", "OBJECT")
+                                putJsonObject("properties") {
+                                    putJsonObject("target") {
+                                        put("type", "STRING")
+                                        put("description", "Contact display name (e.g. 'Mom', 'Rahul') or phone number.")
+                                    }
+                                }
+                                putJsonArray("required") { add(JsonPrimitive("target")) }
+                            }
+                        },
+                    )
                     add(noArgDecl("screenshot", "Capture the current screen as a JPEG image so you can see what is on screen. Blocked in banking/UPI/password apps."))
                     add(
                         buildJsonObject {

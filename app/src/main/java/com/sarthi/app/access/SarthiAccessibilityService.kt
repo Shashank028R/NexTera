@@ -1,5 +1,6 @@
 package com.sarthi.app.access
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.BroadcastReceiver
@@ -11,6 +12,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Base64
@@ -19,6 +21,7 @@ import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
 import com.sarthi.app.notifications.NexTeraNotificationListenerService
 import com.sarthi.app.safety.ActionResult
@@ -307,6 +310,39 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
         return matches.firstOrNull { it.label.lowercase(Locale.ROOT) == query }
             ?: matches.firstOrNull { it.label.lowercase(Locale.ROOT).startsWith(query) }
             ?: matches.firstOrNull { it.label.lowercase(Locale.ROOT).contains(query) }
+    }
+
+    override fun resolveContact(query: String): ContactLookupResult =
+        ContactLookup.resolve(this, query)
+
+    override fun performCall(number: String, displayName: String?): ActionResult {
+        val label = displayName?.takeIf { it.isNotBlank() } ?: number
+        val canCallDirectly = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CALL_PHONE,
+        ) == PackageManager.PERMISSION_GRANTED
+        val telUri = Uri.parse("tel:${Uri.encode(number)}")
+        return if (canCallDirectly) {
+            runCatching {
+                val callIntent = Intent(Intent.ACTION_CALL, telUri)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(callIntent)
+                Log.i(TAG, "Placed call via ACTION_CALL")
+                ActionResult.Success("Calling $label")
+            }.getOrElse { error ->
+                ActionResult.Error("Failed to place call: ${error.message ?: error.javaClass.simpleName}")
+            }
+        } else {
+            runCatching {
+                val dialIntent = Intent(Intent.ACTION_DIAL, telUri)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(dialIntent)
+                Log.i(TAG, "Opened dialer via ACTION_DIAL (CALL_PHONE not granted)")
+                ActionResult.Success("Opened dialer for $label. Grant Phone permission in NexTera for direct calling.")
+            }.getOrElse { error ->
+                ActionResult.Error("Failed to open dialer: ${error.message ?: error.javaClass.simpleName}")
+            }
+        }
     }
 
     override suspend fun performScreenshot(): ActionResult {

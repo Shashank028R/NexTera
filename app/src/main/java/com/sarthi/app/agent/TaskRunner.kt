@@ -101,6 +101,7 @@ class TaskRunner(
         val trimmedGoal = (resumeFrom?.goal ?: goal).trim()
         val logs = mutableListOf<TaskStepLog>()
         var activeModel = primaryModel
+        var rateLimitCooldownSteps = 0
         var currentStep = resumeFrom?.currentStep ?: 0
         var lastActionKey: String? = null
         var repeatCount = 0
@@ -275,6 +276,14 @@ class TaskRunner(
                 }
 
                 currentStep++
+                if (rateLimitCooldownSteps > 0) {
+                    rateLimitCooldownSteps--
+                    if (rateLimitCooldownSteps == 0 && activeModel != primaryModel) {
+                        activeModel = primaryModel
+                    }
+                } else if (activeModel != primaryModel) {
+                    activeModel = primaryModel
+                }
                 emit(TaskStatus.RUNNING, StepLogKind.INFO, "Calling $activeModel…")
                 val callStartMs = System.currentTimeMillis()
                 val prunedContents = pruneOldScreenPayloads(contents)
@@ -283,8 +292,11 @@ class TaskRunner(
                     currentModel = activeModel,
                     contents = prunedContents,
                     isStopped = ::isStopped,
-                    onModelSwitch = { newModel, notice ->
-                        activeModel = newModel
+                    onModelSwitch = { newModel, notice, stickyForSteps ->
+                        if (stickyForSteps > 0) {
+                            activeModel = newModel
+                            rateLimitCooldownSteps = stickyForSteps
+                        }
                         emit(TaskStatus.RUNNING, StepLogKind.RATE_LIMIT, notice)
                     },
                     onNotice = { notice ->
@@ -679,7 +691,7 @@ class TaskRunner(
         currentModel: String,
         contents: JsonArray,
         isStopped: () -> Boolean,
-        onModelSwitch: (String, String) -> Unit,
+        onModelSwitch: (String, String, Int) -> Unit,
         onNotice: (String) -> Unit,
     ): GenerateStepResult {
         var model = currentModel
@@ -702,10 +714,11 @@ class TaskRunner(
                 fallbackModel != model
             ) {
                 val reason = if (result.isTimeout) "timed out" else "HTTP ${result.httpCode ?: "error"}"
-                logEvent("$model $reason; switching to $fallbackModel")
+                logEvent("$model $reason; retrying once on $fallbackModel")
                 onModelSwitch(
                     fallbackModel,
-                    "$model $reason. Switching to $fallbackModel…",
+                    "$model $reason. Retrying this step on $fallbackModel…",
+                    0, // Do NOT permanently switch away from the faster primary model.
                 )
                 model = fallbackModel
                 continue
@@ -724,10 +737,11 @@ class TaskRunner(
             val backoffSec = (backoffMs + 999L) / 1000L
 
             if (model == primaryModel && fallbackModel.isNotBlank() && fallbackModel != model) {
-                logEvent("HTTP 429 on $model; backing off ${backoffSec}s and switching to $fallbackModel")
+                logEvent("HTTP 429 on $model; backing off ${backoffSec}s and temporarily switching to $fallbackModel")
                 onModelSwitch(
                     fallbackModel,
-                    "Rate limited (429) on $model. Waiting ${backoffSec}s and switching to $fallbackModel…",
+                    "Rate limited (429) on $model. Waiting ${backoffSec}s and switching to $fallbackModel temporarily…",
+                    2, // Try returning to primaryModel after 2 steps.
                 )
                 model = fallbackModel
             } else {
@@ -794,7 +808,7 @@ class TaskRunner(
     }
 
     private fun pruneOldScreenPayloads(contents: List<JsonObject>): JsonArray {
-        val keepFullFromIndex = (contents.size - 4).coerceAtLeast(1)
+        val keepFullFromIndex = (contents.size - 2).coerceAtLeast(1)
         return buildJsonArray {
             contents.forEachIndexed { index, turn ->
                 val role = (turn["role"] as? JsonPrimitive)?.content
@@ -871,7 +885,7 @@ class TaskRunner(
             val trimmed = goal.trim()
             if (trimmed.isEmpty()) return false
             if (MULTI_STEP_PATTERN.containsMatchIn(trimmed)) return true
-            return trimmed.split(Regex("""\s+""")).size > 7
+            return trimmed.split(Regex("""\s+""")).size > 14
         }
 
         val SYSTEM_PROMPT: String = """
@@ -890,6 +904,7 @@ class TaskRunner(
             11. Think carefully for logical questions or multi-step hard tasks before acting, and explain briefly when done.
             12. To clear/remove/delete text written inside an editable textbox or search bar, call type_text(id, "") with an empty string (or tap the field's visible Clear / X button if one exists), then verify on the next screen read that the field is empty.
             13. To check or summarize the user's notifications, call read_notifications() (protected banking/UPI/password notifications and OTP codes are automatically hidden).
+            14. To call a contact or phone number, call call_contact(target) directly (it always asks for on-screen Allow/Deny confirmation before dialing).
         """.trimIndent()
     }
 }

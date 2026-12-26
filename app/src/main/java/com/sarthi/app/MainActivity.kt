@@ -112,6 +112,19 @@ class MainActivity : ComponentActivity() {
                 var notificationAccessEnabled by remember {
                     mutableStateOf(NexTeraNotificationListenerService.isEnabledInSettings(this))
                 }
+                var callingPermissionsGranted by remember {
+                    mutableStateOf(
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED &&
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED,
+                    )
+                }
+                val callingPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestMultiplePermissions(),
+                ) {
+                    callingPermissionsGranted =
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED &&
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+                }
                 var notificationsGranted by remember {
                     mutableStateOf(
                         ContextCompat.checkSelfPermission(
@@ -151,6 +164,9 @@ class MainActivity : ComponentActivity() {
                         if (event == Lifecycle.Event.ON_RESUME) {
                             enabledInSettings = SarthiAccessibilityService.isEnabledInSettings(this@MainActivity)
                             notificationAccessEnabled = NexTeraNotificationListenerService.isEnabledInSettings(this@MainActivity)
+                            callingPermissionsGranted =
+                                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED &&
+                                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
                             notificationsGranted = ContextCompat.checkSelfPermission(
                                 this@MainActivity,
                                 Manifest.permission.POST_NOTIFICATIONS,
@@ -252,6 +268,7 @@ class MainActivity : ComponentActivity() {
                                 hasSavedKey = uiState.hasSavedKey,
                                 isAccessibilityEnabled = serviceConnected || enabledInSettings,
                                 isNotificationAccessEnabled = notificationAccessEnabled,
+                                callingPermissionsGranted = callingPermissionsGranted,
                                 notificationsGranted = notificationsGranted,
                                 voiceState = voiceState,
                                 taskInput = uiState.taskInput,
@@ -275,6 +292,14 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onOpenNotificationAccessSettings = {
                                     startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                },
+                                onRequestCallingPermissions = {
+                                    callingPermissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.READ_CONTACTS,
+                                            Manifest.permission.CALL_PHONE,
+                                        ),
+                                    )
                                 },
                                 onRequestNotifications = {
                                     notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)

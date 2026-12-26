@@ -63,6 +63,16 @@ class SafetyGate(
             return SafetyDecision.Allow
         }
 
+        // 1c. CONFIRM: Placing a phone call always requires explicit on-screen Allow/Deny confirmation.
+        if (action is AgentAction.CallContact) {
+            val targetDisplay = context.resolvedCallLabel?.takeIf { it.isNotBlank() } ?: action.target
+            return SafetyDecision.Confirm(
+                reason = "Placing a phone call requires your approval.",
+                appLabel = "Phone",
+                actionSummary = "Call $targetDisplay",
+            )
+        }
+
         // 2. BLOCK: Changing NexTera/Sarthi's own safety settings (inside the app or system Settings).
         if (isChangingOwnSafetySettings(action, context)) {
             return SafetyDecision.Block(

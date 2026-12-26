@@ -34,6 +34,7 @@ sealed class AgentAction {
     data object Notifications : AgentAction()
     data class OpenApp(val name: String) : AgentAction()
     data class OpenSettings(val page: String) : AgentAction()
+    data class CallContact(val target: String) : AgentAction()
     data class Wait(val ms: Long) : AgentAction()
     data class AskUser(val question: String) : AgentAction()
     data class Done(val summary: String) : AgentAction()
@@ -55,6 +56,7 @@ sealed class AgentAction {
         Notifications -> "Open Notifications"
         is OpenApp -> "Open app \"$name\""
         is OpenSettings -> "Open Settings ($page)"
+        is CallContact -> "Call \"$target\""
         is Wait -> "Wait ${ms}ms"
         is AskUser -> "Ask user"
         is Done -> "Finish task"
@@ -111,6 +113,7 @@ data class SafetyContext(
     val targetNode: NodeTargetInfo? = null,
     val resolvedAppPackage: String? = null,
     val resolvedAppLabel: String? = null,
+    val resolvedCallLabel: String? = null,
     val screenSummaryText: String = "",
 )
 
