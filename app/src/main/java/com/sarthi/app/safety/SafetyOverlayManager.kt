@@ -1,6 +1,7 @@
 package com.sarthi.app.safety
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -32,8 +33,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Displays the floating STOP kill-switch pill (TYPE_ACCESSIBILITY_OVERLAY),
- * the ongoing STOP notification, and the 30-second Allow/Deny confirmation card.
+ * Displays:
+ * - Compact floating STOP / active-step overlay pill (TYPE_ACCESSIBILITY_OVERLAY),
+ *   hidden from ScreenReader and with ZERO animation loop when idle.
+ * - Ongoing STOP notification.
+ * - 30-second Allow/Deny confirmation card (touch only).
  */
 class SafetyOverlayManager(
     private val context: Context,
@@ -43,7 +47,11 @@ class SafetyOverlayManager(
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var stopPillView: View? = null
+    private var pillContainer: LinearLayout? = null
+    private var pillStatusLabel: TextView? = null
+    private var pillBackground: GradientDrawable? = null
+    private var glowAnimator: ValueAnimator? = null
+
     private var confirmCardView: View? = null
     private var activeConfirmDeferred: CompletableDeferred<Boolean>? = null
     private var countdownRunnable: Runnable? = null
@@ -52,6 +60,7 @@ class SafetyOverlayManager(
         mainHandler.post {
             activeConfirmDeferred?.complete(false)
             dismissConfirmCardInternal()
+            updatePillStateInternal(statusText = null, isActive = false)
             Toast.makeText(context, "NexTera stopped", Toast.LENGTH_SHORT).show()
         }
     }
@@ -64,20 +73,30 @@ class SafetyOverlayManager(
         }
     }
 
+    /**
+     * Updates the overlay pill text and glow state.
+     * When [isActive] is false, stops all animation loops completely (zero idle battery drain).
+     */
+    fun updatePillState(statusText: String?, isActive: Boolean) {
+        mainHandler.post {
+            updatePillStateInternal(statusText, isActive)
+        }
+    }
+
     fun hideAll() {
         killSwitch.removeStopListener(stopListener)
         mainHandler.post {
+            stopGlowAnimation()
             activeConfirmDeferred?.complete(false)
             dismissConfirmCardInternal()
-            removeViewSafely(stopPillView)
-            stopPillView = null
+            removeViewSafely(pillContainer)
+            pillContainer = null
+            pillStatusLabel = null
+            pillBackground = null
             notificationManager.cancel(NOTIFICATION_ID)
         }
     }
 
-    /**
-     * Shows an on-screen Allow/Deny card. Auto-denies after 30 seconds or when STOP is pressed.
-     */
     suspend fun requestConfirmation(
         appLabel: String,
         actionSummary: String,
@@ -86,7 +105,6 @@ class SafetyOverlayManager(
     ): Boolean {
         val deferred = CompletableDeferred<Boolean>()
         withContext(Dispatchers.Main) {
-            // Cancel any previous pending confirmation safely as Denied.
             activeConfirmDeferred?.complete(false)
             dismissConfirmCardInternal()
             activeConfirmDeferred = deferred
@@ -108,22 +126,50 @@ class SafetyOverlayManager(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun showStopPillInternal() {
-        if (stopPillView != null) return
+        if (pillContainer != null) return
 
-        val button = TextView(context).apply {
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(24).toFloat()
+            setColor(Color.parseColor("#E6101624"))
+            setStroke(dp(1), Color.parseColor("#8E0000"))
+        }
+        pillBackground = bg
+
+        val statusLabel = TextView(context).apply {
+            visibility = View.GONE
+            setTextColor(Color.parseColor("#E3ECFF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(dp(10), 0, dp(6), 0)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        pillStatusLabel = statusLabel
+
+        val stopBadge = TextView(context).apply {
             text = "STOP"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             paint.isFakeBoldText = true
             gravity = Gravity.CENTER
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(24).toFloat()
+                cornerRadius = dp(20).toFloat()
                 setColor(Color.parseColor("#D32F2F"))
-                setStroke(dp(1), Color.parseColor("#8E0000"))
             }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = bg
             elevation = dp(6).toFloat()
+            // Keep overlay hidden from accessibility tree / screen readers.
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            addView(statusLabel)
+            addView(stopBadge)
         }
 
         val params = WindowManager.LayoutParams(
@@ -134,9 +180,10 @@ class SafetyOverlayManager(
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
+            // Kept near top-right below status bar to stay clear of buttons/nav bars.
             gravity = Gravity.TOP or Gravity.END
-            x = dp(12)
-            y = dp(180)
+            x = dp(10)
+            y = dp(108)
         }
 
         var downX = 0f
@@ -145,7 +192,7 @@ class SafetyOverlayManager(
         var startParamY = 0
         var moved = false
 
-        button.setOnTouchListener { _, event ->
+        container.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
@@ -165,7 +212,7 @@ class SafetyOverlayManager(
                     if (moved) {
                         params.x = (startParamX - dx.toInt()).coerceAtLeast(0)
                         params.y = (startParamY + dy.toInt()).coerceAtLeast(dp(40))
-                        runCatching { windowManager.updateViewLayout(button, params) }
+                        runCatching { windowManager.updateViewLayout(container, params) }
                     }
                     true
                 }
@@ -183,11 +230,52 @@ class SafetyOverlayManager(
         }
 
         runCatching {
-            windowManager.addView(button, params)
-            stopPillView = button
+            windowManager.addView(container, params)
+            pillContainer = container
         }.onFailure { error ->
             Log.w(TAG, "Could not add STOP overlay: ${error.javaClass.simpleName}")
         }
+    }
+
+    private fun updatePillStateInternal(statusText: String?, isActive: Boolean) {
+        val label = pillStatusLabel ?: return
+        val bg = pillBackground ?: return
+
+        if (isActive && !statusText.isNullOrBlank()) {
+            label.text = statusText.take(20)
+            label.visibility = View.VISIBLE
+            startGlowAnimation(bg)
+        } else if (isActive) {
+            label.visibility = View.GONE
+            startGlowAnimation(bg)
+        } else {
+            label.visibility = View.GONE
+            stopGlowAnimation()
+            bg.setStroke(dp(1), Color.parseColor("#8E0000"))
+        }
+    }
+
+    private fun startGlowAnimation(bg: GradientDrawable) {
+        if (glowAnimator?.isRunning == true) return
+        val animator = ValueAnimator.ofArgb(
+            Color.parseColor("#00B4D8"),
+            Color.parseColor("#7C4DFF"),
+            Color.parseColor("#00E5A0"),
+        ).apply {
+            duration = 1800L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            addUpdateListener { va ->
+                bg.setStroke(dp(2), va.animatedValue as Int)
+            }
+            start()
+        }
+        glowAnimator = animator
+    }
+
+    private fun stopGlowAnimation() {
+        glowAnimator?.cancel()
+        glowAnimator = null
     }
 
     private fun showConfirmCardInternal(
@@ -203,38 +291,38 @@ class SafetyOverlayManager(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.parseColor("#FFFFFF"))
-                setStroke(dp(1), Color.parseColor("#DDDDDD"))
+                setColor(Color.parseColor("#111726"))
+                setStroke(dp(1), Color.parseColor("#394967"))
             }
             elevation = dp(12).toFloat()
         }
 
         val title = TextView(context).apply {
             text = "Confirm action?"
-            setTextColor(Color.parseColor("#111111"))
+            setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             paint.isFakeBoldText = true
         }
         val appText = TextView(context).apply {
             text = "App: $appLabel"
-            setTextColor(Color.parseColor("#222222"))
+            setTextColor(Color.parseColor("#E3ECFF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(0, dp(10), 0, 0)
         }
         val actionText = TextView(context).apply {
             text = "Action: $actionSummary"
-            setTextColor(Color.parseColor("#222222"))
+            setTextColor(Color.parseColor("#E3ECFF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(0, dp(4), 0, 0)
         }
         val reasonText = TextView(context).apply {
             text = reason
-            setTextColor(Color.parseColor("#555555"))
+            setTextColor(Color.parseColor("#B8C7E0"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, dp(8), 0, 0)
         }
         val countdownText = TextView(context).apply {
-            setTextColor(Color.parseColor("#B71C1C"))
+            setTextColor(Color.parseColor("#FF8A80"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(0, dp(8), 0, dp(12))
         }

@@ -13,19 +13,32 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.util.Base64
 import android.util.Log
+import com.sarthi.app.ui.AudioLevelCalculator
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Full-duplex voice audio engine:
  * - Mic capture: PCM 16 kHz mono, VOICE_COMMUNICATION source with hardware AcousticEchoCanceler.
- * - Playback: PCM 24 kHz mono, USAGE_VOICE_COMMUNICATION for AEC reference + instant flush() on barge-in.
+ * - Playback: PCM 24 kHz mono, USAGE_VOICE_COMMUNICATION routed to main loudspeaker (unless headset connected).
  */
 class LiveAudioEngine(
     context: Context,
     private val onAudioChunkBase64: (String) -> Unit,
+    private val onLevelChanged: (micLevel: Float, isOutput: Boolean) -> Unit = { _, _ -> },
 ) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val capturing = AtomicBoolean(false)
+    private val muted = AtomicBoolean(false)
+
+    @Volatile
+    private var lastLevelEmitMs: Long = 0L
+
+    fun setMuted(isMuted: Boolean) {
+        muted.set(isMuted)
+        if (isMuted) {
+            onLevelChanged(0f, false)
+        }
+    }
 
     @Volatile
     private var captureThread: Thread? = null
@@ -120,8 +133,13 @@ class LiveAudioEngine(
             while (capturing.get()) {
                 val read = record.read(buffer, 0, buffer.size)
                 if (read > 0) {
-                    val encoded = Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP)
-                    onAudioChunkBase64(encoded)
+                    if (!muted.get()) {
+                        emitLevel(AudioLevelCalculator.computePcm16Rms(buffer, read), isOutput = false)
+                        val encoded = Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP)
+                        onAudioChunkBase64(encoded)
+                    } else {
+                        emitLevel(0f, isOutput = false)
+                    }
                 }
             }
         }, "NexTera-MicCapture").apply { start() }
@@ -133,6 +151,7 @@ class LiveAudioEngine(
     fun playPcm24kBase64(base64Data: String) {
         if (!capturing.get()) return
         val pcmBytes = runCatching { Base64.decode(base64Data, Base64.DEFAULT) }.getOrNull() ?: return
+        emitLevel(AudioLevelCalculator.computePcm16Rms(pcmBytes, pcmBytes.size), isOutput = true)
         synchronized(playbackLock) {
             val track = audioTrack ?: return
             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
@@ -190,6 +209,14 @@ class LiveAudioEngine(
         }
 
         Log.i(TAG, "LiveAudioEngine stopped")
+    }
+
+    private fun emitLevel(level: Float, isOutput: Boolean) {
+        val now = System.currentTimeMillis()
+        if (now - lastLevelEmitMs >= 65L) {
+            lastLevelEmitMs = now
+            onLevelChanged(level, isOutput)
+        }
     }
 
     private fun routeToMainSpeakerUnlessHeadsetConnected() {

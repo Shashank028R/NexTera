@@ -47,6 +47,10 @@ data class VoiceUiState(
     val connectionState: LiveConnectionState = LiveConnectionState.DISCONNECTED,
     val hasResumptionHandle: Boolean = false,
     val activeModel: String = LiveProtocol.DEFAULT_LIVE_MODEL,
+    val isMuted: Boolean = false,
+    val isSpeaking: Boolean = false,
+    val isThinking: Boolean = false,
+    val audioLevel: Float = 0f,
     val lastUserTranscript: String = "",
     val lastModelTranscript: String = "",
     val errorMessage: String? = null,
@@ -134,9 +138,21 @@ object VoiceSessionManager {
         cancelledToolIds.clear()
 
         val client = LiveClient(logEvent = { Log.i(TAG, it) })
-        val engine = LiveAudioEngine(appCtx) { base64Chunk ->
-            client.sendAudioChunk(base64Chunk)
-        }
+        val engine = LiveAudioEngine(
+            context = appCtx,
+            onAudioChunkBase64 = { base64Chunk -> client.sendAudioChunk(base64Chunk) },
+            onLevelChanged = { level, isOutput ->
+                _uiState.update { state ->
+                    if (isOutput) {
+                        state.copy(audioLevel = level, isSpeaking = true, isThinking = false)
+                    } else if (!state.isSpeaking) {
+                        state.copy(audioLevel = level)
+                    } else {
+                        state
+                    }
+                }
+            },
+        )
 
         if (!engine.start()) {
             _uiState.update {
@@ -186,6 +202,12 @@ object VoiceSessionManager {
         return true
     }
 
+    fun toggleMute() {
+        val next = !_uiState.value.isMuted
+        audioEngine?.setMuted(next)
+        _uiState.update { it.copy(isMuted = next, audioLevel = if (next && !it.isSpeaking) 0f else it.audioLevel) }
+    }
+
     fun stop() {
         unregisterNetworkCallback()
         eventJob?.cancel()
@@ -218,21 +240,29 @@ object VoiceSessionManager {
     ) {
         when (event) {
             is LiveServerEvent.AudioChunk -> {
+                _uiState.update { it.copy(isSpeaking = true, isThinking = false) }
                 engine.playPcm24kBase64(event.base64Data)
             }
 
             LiveServerEvent.Interrupted -> {
                 engine.flushPlayback()
+                _uiState.update { it.copy(isSpeaking = false, isThinking = false, audioLevel = 0f) }
                 flushTranscriptBuffers()
             }
 
             LiveServerEvent.TurnComplete -> {
+                _uiState.update { it.copy(isSpeaking = false, isThinking = false, audioLevel = 0f) }
                 flushTranscriptBuffers()
             }
 
             is LiveServerEvent.InputTranscript -> {
                 userTranscriptBuffer.append(event.text)
-                _uiState.update { it.copy(lastUserTranscript = userTranscriptBuffer.toString().trim()) }
+                _uiState.update {
+                    it.copy(
+                        lastUserTranscript = userTranscriptBuffer.toString().trim(),
+                        isThinking = true,
+                    )
+                }
             }
 
             is LiveServerEvent.OutputTranscript -> {

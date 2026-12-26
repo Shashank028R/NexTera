@@ -192,7 +192,9 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
 
     override fun readScreenJson(): String {
         val orderedWindows = windows.orEmpty()
-            .filter { it.root != null }
+            .filter {
+                it.root != null && it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+            }
             .sortedByDescending { windowPriority(it) }
 
         val rawWindows = mutableListOf<RawScreenWindow>()
@@ -660,6 +662,14 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
 
         fun triggerKillSwitch() {
             instance?.killSwitch?.triggerStop()
+        }
+
+        fun updateOverlayPill(statusText: String?, isActive: Boolean) {
+            instance?.let { service ->
+                if (service::overlayManager.isInitialized) {
+                    service.overlayManager.updatePillState(statusText, isActive)
+                }
+            }
         }
 
         fun getKillSwitchController(): KillSwitchController? = instance?.killSwitch

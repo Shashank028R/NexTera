@@ -1,4 +1,7 @@
 <resources>
     <string name="app_name">NexTera</string>
     <string name="accessibility_service_description">Lets NexTera read screen content and perform actions you request. Screen content is processed on demand only.</string>
+    <string name="shortcut_start_voice_short">Start Voice</string>
+    <string name="shortcut_start_voice_long">Start NexTera Voice</string>
+    <string name="tile_label">NexTera Voice</string>
 </resources>

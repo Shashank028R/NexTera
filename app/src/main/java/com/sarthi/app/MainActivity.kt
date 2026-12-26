@@ -14,6 +14,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +32,7 @@ import com.sarthi.app.gemini.GeminiRestClient
 import com.sarthi.app.gemini.LiveProtocol
 import com.sarthi.app.ui.HistoryScreen
 import com.sarthi.app.ui.HomeScreen
+import com.sarthi.app.ui.LiveVoiceScreen
 import com.sarthi.app.ui.MainViewModel
 import com.sarthi.app.ui.ModelSettings
 import com.sarthi.app.ui.SarthiScreen
@@ -77,9 +79,22 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private var pendingShortcutVoiceStart by mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (isVoiceStartIntent(intent)) {
+            pendingShortcutVoiceStart = true
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (isVoiceStartIntent(intent)) {
+            pendingShortcutVoiceStart = true
+        }
         Log.i(TAG, "MainActivity started")
 
         setContent {
@@ -139,57 +154,99 @@ class MainActivity : ComponentActivity() {
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
+                val startVoiceWithPermissions: () -> Unit = {
+                    val micGranted = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    val notifGranted = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (micGranted && notifGranted) {
+                        VoiceForegroundService.start(this)
+                    } else {
+                        val perms = buildList {
+                            if (!micGranted) add(Manifest.permission.RECORD_AUDIO)
+                            if (!notifGranted) add(Manifest.permission.POST_NOTIFICATIONS)
+                        }.toTypedArray()
+                        voicePermissionLauncher.launch(perms)
+                    }
+                }
+
+                // Auto-start voice when opened via Quick Settings tile or app shortcut.
+                LaunchedEffect(pendingShortcutVoiceStart) {
+                    if (pendingShortcutVoiceStart) {
+                        pendingShortcutVoiceStart = false
+                        startVoiceWithPermissions()
+                    }
+                }
+
+                // Update floating overlay pill (idle = static STOP pill, no animation loop).
+                LaunchedEffect(voiceState.isRunning, voiceState.isSpeaking, uiState.taskState.status, uiState.taskState.currentStep) {
+                    val taskActive = uiState.taskState.status == com.sarthi.app.agent.TaskStatus.RUNNING
+                    val pillActive = taskActive || voiceState.isRunning
+                    val pillText = when {
+                        taskActive -> "Step ${uiState.taskState.currentStep}"
+                        voiceState.isSpeaking -> "Speaking"
+                        voiceState.isRunning -> "Listening"
+                        else -> null
+                    }
+                    SarthiAccessibilityService.updateOverlayPill(pillText, pillActive)
+                }
+
                 BackHandler(enabled = uiState.currentScreen != SarthiScreen.HOME) {
                     viewModel.navigateHome()
                 }
 
                 when (uiState.currentScreen) {
-                    SarthiScreen.HOME -> HomeScreen(
-                        hasSavedKey = uiState.hasSavedKey,
-                        isAccessibilityEnabled = serviceConnected || enabledInSettings,
-                        notificationsGranted = notificationsGranted,
-                        voiceState = voiceState,
-                        taskInput = uiState.taskInput,
-                        userReplyInput = uiState.userReplyInput,
-                        taskState = uiState.taskState,
-                        pausedTask = uiState.persistedActiveTask,
-                        onStartVoice = {
-                            val micGranted = ContextCompat.checkSelfPermission(
-                                this,
-                                Manifest.permission.RECORD_AUDIO,
-                            ) == PackageManager.PERMISSION_GRANTED
-                            val notifGranted = ContextCompat.checkSelfPermission(
-                                this,
-                                Manifest.permission.POST_NOTIFICATIONS,
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (micGranted && notifGranted) {
-                                VoiceForegroundService.start(this)
-                            } else {
-                                val perms = buildList {
-                                    if (!micGranted) add(Manifest.permission.RECORD_AUDIO)
-                                    if (!notifGranted) add(Manifest.permission.POST_NOTIFICATIONS)
-                                }.toTypedArray()
-                                voicePermissionLauncher.launch(perms)
-                            }
-                        },
-                        onStopVoice = { VoiceForegroundService.stop(this) },
-                        onTaskInputChanged = viewModel::onTaskInputChanged,
-                        onUserReplyInputChanged = viewModel::onUserReplyInputChanged,
-                        onRunTask = viewModel::runTask,
-                        onStopTask = viewModel::stopTask,
-                        onResumeTask = viewModel::resumeTask,
-                        onDiscardPausedTask = viewModel::discardPausedTask,
-                        onSubmitReply = viewModel::submitUserReply,
-                        onClearLog = viewModel::clearTaskLog,
-                        onOpenSettings = viewModel::openSettings,
-                        onOpenHistory = viewModel::openHistory,
-                        onOpenAccessibilitySettings = {
-                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        },
-                        onRequestNotifications = {
-                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        },
-                    )
+                    SarthiScreen.HOME -> {
+                        if (voiceState.isRunning) {
+                            LiveVoiceScreen(
+                                voiceState = voiceState,
+                                taskState = uiState.taskState,
+                                pausedTask = uiState.persistedActiveTask,
+                                taskInput = uiState.taskInput,
+                                onTaskInputChanged = viewModel::onTaskInputChanged,
+                                onRunTask = viewModel::runTask,
+                                onResumeTask = viewModel::resumeTask,
+                                onDiscardPausedTask = viewModel::discardPausedTask,
+                                onToggleMute = { VoiceSessionManager.toggleMute() },
+                                onEndVoice = { VoiceForegroundService.stop(this) },
+                                onOpenSettings = viewModel::openSettings,
+                                onOpenHistory = viewModel::openHistory,
+                            )
+                        } else {
+                            HomeScreen(
+                                hasSavedKey = uiState.hasSavedKey,
+                                isAccessibilityEnabled = serviceConnected || enabledInSettings,
+                                notificationsGranted = notificationsGranted,
+                                voiceState = voiceState,
+                                taskInput = uiState.taskInput,
+                                userReplyInput = uiState.userReplyInput,
+                                taskState = uiState.taskState,
+                                pausedTask = uiState.persistedActiveTask,
+                                onStartVoice = startVoiceWithPermissions,
+                                onStopVoice = { VoiceForegroundService.stop(this) },
+                                onTaskInputChanged = viewModel::onTaskInputChanged,
+                                onUserReplyInputChanged = viewModel::onUserReplyInputChanged,
+                                onRunTask = viewModel::runTask,
+                                onStopTask = viewModel::stopTask,
+                                onResumeTask = viewModel::resumeTask,
+                                onDiscardPausedTask = viewModel::discardPausedTask,
+                                onSubmitReply = viewModel::submitUserReply,
+                                onClearLog = viewModel::clearTaskLog,
+                                onOpenSettings = viewModel::openSettings,
+                                onOpenHistory = viewModel::openHistory,
+                                onOpenAccessibilitySettings = {
+                                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                },
+                                onRequestNotifications = {
+                                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                },
+                            )
+                        }
+                    }
 
                     SarthiScreen.SETTINGS -> SettingsScreen(
                         uiState = uiState,
@@ -215,7 +272,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun isVoiceStartIntent(intent: Intent?): Boolean {
+        val action = intent?.action ?: return false
+        return action == ACTION_START_VOICE || action == SHORTCUT_START_VOICE
+    }
+
     companion object {
         const val TAG = "Sarthi"
+        const val ACTION_START_VOICE = "com.sarthi.app.START_VOICE_FROM_TILE"
+        const val SHORTCUT_START_VOICE = "com.sarthi.app.SHORTCUT_START_VOICE"
     }
 }

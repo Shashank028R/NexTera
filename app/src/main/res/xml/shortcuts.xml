@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@android:drawable/ic_btn_speak_now"
+        android:shortcutId="start_voice"
+        android:shortcutLongLabel="@string/shortcut_start_voice_long"
+        android:shortcutShortLabel="@string/shortcut_start_voice_short">
+        <intent
+            android:action="com.sarthi.app.SHORTCUT_START_VOICE"
+            android:targetClass="com.sarthi.app.MainActivity"
+            android:targetPackage="com.sarthi.app" />
+    </shortcut>
+</shortcuts>
