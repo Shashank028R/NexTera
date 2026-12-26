@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sarthi.app.agent.PersistedTask
 import com.sarthi.app.agent.TaskUiState
+import com.sarthi.app.voice.ScreenShareStats
 import com.sarthi.app.voice.VoiceUiState
 
 /**
@@ -63,12 +64,14 @@ import com.sarthi.app.voice.VoiceUiState
 @Composable
 fun LiveVoiceScreen(
     voiceState: VoiceUiState,
+    shareStats: ScreenShareStats = ScreenShareStats(),
     taskState: TaskUiState,
     pausedTask: PersistedTask?,
     taskInput: String,
     onTaskInputChanged: (String) -> Unit,
     onRunTask: () -> Unit,
     onToggleScreenShare: () -> Unit,
+    onToggleWatchAndGuide: () -> Unit = {},
     onResumeTask: () -> Unit,
     onDiscardPausedTask: () -> Unit,
     onToggleMute: () -> Unit,
@@ -204,13 +207,25 @@ fun LiveVoiceScreen(
                     Text(
                         text = buildString {
                             append(visualState.label)
-                            if (voiceState.isScreenSharing) append(" • Screen live")
+                            if (voiceState.isScreenSharing) {
+                                append(if (shareStats.isPausedProtected) " • Paused (protected)" else " • Screen live")
+                            }
+                            if (voiceState.watchAndGuide) append(" • Guide only")
                             if (voiceState.isMuted) append(" • Muted")
                             if (voiceState.hasResumptionHandle) append(" • Saved")
                         },
                         color = Color.White,
                         style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+
+                if (shareStats.isActive || shareStats.framesSent > 0 || shareStats.framesSkippedBlocked > 0) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Frames — sent: ${shareStats.framesSent} • unchanged: ${shareStats.framesSkippedUnchanged} • blocked: ${shareStats.framesSkippedBlocked}",
+                        color = if (shareStats.isPausedProtected) Color(0xFFFFAB91) else Color(0xFF80E5FF),
+                        style = MaterialTheme.typography.labelSmall,
                     )
                 }
 
@@ -341,9 +356,15 @@ fun LiveVoiceScreen(
                 )
                 RoundControlButton(
                     symbol = "📺",
-                    label = if (voiceState.isScreenSharing) "Sharing" else "Screen",
+                    label = if (voiceState.isScreenSharing) "Stop Share" else "Screen",
                     containerColor = if (voiceState.isScreenSharing) Color(0xFF007A99) else Color(0xFF1E2638),
                     onClick = onToggleScreenShare,
+                )
+                RoundControlButton(
+                    symbol = "👁",
+                    label = if (voiceState.watchAndGuide) "Guiding" else "Guide",
+                    containerColor = if (voiceState.watchAndGuide) Color(0xFF6A1B9A) else Color(0xFF1E2638),
+                    onClick = onToggleWatchAndGuide,
                 )
                 RoundControlButton(
                     symbol = "✕",

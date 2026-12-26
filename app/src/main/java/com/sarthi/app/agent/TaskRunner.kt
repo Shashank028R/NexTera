@@ -112,6 +112,7 @@ class TaskRunner(
     private val interruptChecker: InterruptChecker? = null,
     private val subtaskPlanner: SubtaskPlanner? = null,
     private val waitForSettle: (suspend () -> Unit)? = null,
+    private val latestFrameProvider: (() -> String?)? = null,
     private val knowledgeContext: String = "",
     private val askUserHandler: suspend (String) -> String?,
     private val logEvent: (String) -> Unit = {},
@@ -281,6 +282,20 @@ class TaskRunner(
             buildJsonObject {
                 put("role", "user")
                 putJsonArray("parts") {
+                    val initialFrame = latestFrameProvider?.invoke()
+                    if (!initialFrame.isNullOrBlank()) {
+                        add(
+                            buildJsonObject {
+                                put(
+                                    "inlineData",
+                                    buildJsonObject {
+                                        put("mimeType", "image/jpeg")
+                                        put("data", initialFrame)
+                                    },
+                                )
+                            },
+                        )
+                    }
                     add(buildJsonObject { put("text", initialPrompt) })
                 }
             },
@@ -966,6 +981,7 @@ class TaskRunner(
             13. To check or summarize the user's notifications, call read_notifications() (protected banking/UPI/password notifications and OTP codes are automatically hidden).
             14. To call a contact or phone number, call call_contact(target) directly (it always asks for on-screen Allow/Deny confirmation before dialing).
             15. To search the web / Google / Chrome and show results, call web_search(query) directly in one step instead of opening Chrome and typing manually.
+            16. Check every step's result carefully. If an unexpected popup or dialog appears (cookie prompt, update dialog, promo), dismiss it safely or replan; if unsure whether dismissing could lose data or grant permission, call ask_user(question).
         """.trimIndent()
     }
 }

@@ -1096,6 +1096,11 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
 
         fun currentForegroundPackageName(): String = instance?.currentForegroundPackage().orEmpty()
 
+        fun hasVisiblePasswordFieldNow(): Boolean {
+            val svc = instance ?: return false
+            return svc.hasVisiblePasswordField(svc.rootInActiveWindow)
+        }
+
         fun refreshOverlayNotification() {
             instance?.let { service ->
                 if (service::overlayManager.isInitialized) {

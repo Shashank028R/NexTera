@@ -1,10 +1,12 @@
 package com.sarthi.app
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -48,6 +50,8 @@ import com.sarthi.app.ui.ModelSettings
 import com.sarthi.app.ui.SarthiScreen
 import com.sarthi.app.ui.SarthiTheme
 import com.sarthi.app.ui.SettingsScreen
+import com.sarthi.app.voice.ScreenShareService
+import com.sarthi.app.voice.ScreenShareStateHolder
 import com.sarthi.app.voice.VoiceForegroundService
 import com.sarthi.app.voice.VoiceSessionManager
 
@@ -114,6 +118,7 @@ class MainActivity : ComponentActivity() {
 
     private var pendingShortcutVoiceStart by mutableStateOf(false)
     private var openKeyboardRequest by mutableStateOf(0)
+    private var pendingScreenShareConsent by mutableStateOf(0)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -123,6 +128,9 @@ class MainActivity : ComponentActivity() {
         }
         if (intent.action == ACTION_OPEN_KEYBOARD) {
             openKeyboardRequest++
+        }
+        if (intent.action == ACTION_REQUEST_SCREEN_SHARE) {
+            pendingScreenShareConsent++
         }
     }
 
@@ -136,14 +144,40 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == ACTION_OPEN_KEYBOARD) {
             openKeyboardRequest++
         }
+        if (intent?.action == ACTION_REQUEST_SCREEN_SHARE) {
+            pendingScreenShareConsent++
+        }
         Log.i(TAG, "MainActivity started")
 
         setContent {
             SarthiTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val voiceState by VoiceSessionManager.uiState.collectAsStateWithLifecycle()
+                val shareStats by ScreenShareStateHolder.stats.collectAsStateWithLifecycle()
                 val voiceResultCard by VoiceSessionManager.latestResultCard.collectAsStateWithLifecycle()
                 val dailyRequestCount by RequestCounter.todayCount.collectAsStateWithLifecycle()
+                val mediaProjectionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartActivityForResult(),
+                ) { result ->
+                    if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+                        ScreenShareService.start(this, result.resultCode, result.data!!)
+                    } else {
+                        Log.i(TAG, "MediaProjection consent denied by user")
+                    }
+                }
+                val requestScreenShare: () -> Unit = {
+                    if (voiceState.isScreenSharing) {
+                        ScreenShareService.stop(this)
+                    } else {
+                        val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                        mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+                    }
+                }
+                LaunchedEffect(pendingScreenShareConsent) {
+                    if (pendingScreenShareConsent > 0 && !voiceState.isScreenSharing) {
+                        requestScreenShare()
+                    }
+                }
                 val copyResultText: (String) -> Unit = { text ->
                     val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("NexTera Result", text))
@@ -319,12 +353,14 @@ class MainActivity : ComponentActivity() {
                         if (voiceState.isRunning) {
                             LiveVoiceScreen(
                                 voiceState = voiceState,
+                                shareStats = shareStats,
                                 taskState = uiState.taskState,
                                 pausedTask = uiState.persistedActiveTask,
                                 taskInput = uiState.taskInput,
                                 onTaskInputChanged = viewModel::onTaskInputChanged,
                                 onRunTask = viewModel::runTask,
-                                onToggleScreenShare = { VoiceSessionManager.toggleScreenShare() },
+                                onToggleScreenShare = requestScreenShare,
+                                onToggleWatchAndGuide = { VoiceSessionManager.toggleWatchAndGuide() },
                                 onResumeTask = viewModel::resumeTask,
                                 onDiscardPausedTask = viewModel::discardPausedTask,
                                 onToggleMute = { VoiceSessionManager.toggleMute() },
@@ -458,5 +494,6 @@ class MainActivity : ComponentActivity() {
         const val ACTION_START_VOICE = "com.sarthi.app.START_VOICE_FROM_TILE"
         const val SHORTCUT_START_VOICE = "com.sarthi.app.SHORTCUT_START_VOICE"
         const val ACTION_OPEN_KEYBOARD = "com.sarthi.app.ACTION_OPEN_KEYBOARD"
+        const val ACTION_REQUEST_SCREEN_SHARE = "com.sarthi.app.ACTION_REQUEST_SCREEN_SHARE"
     }
 }

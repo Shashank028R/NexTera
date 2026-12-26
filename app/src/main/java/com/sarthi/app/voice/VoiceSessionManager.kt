@@ -63,6 +63,7 @@ data class VoiceUiState(
     val activeModel: String = LiveProtocol.DEFAULT_LIVE_MODEL,
     val isMuted: Boolean = false,
     val isScreenSharing: Boolean = false,
+    val watchAndGuide: Boolean = false,
     val isSpeaking: Boolean = false,
     val isThinking: Boolean = false,
     val audioLevel: Float = 0f,
@@ -332,18 +333,46 @@ object VoiceSessionManager {
         syncBottomBar()
     }
 
+    fun toggleWatchAndGuide() {
+        val next = !_uiState.value.watchAndGuide
+        _uiState.update { it.copy(watchAndGuide = next) }
+        liveClient?.sendTextUpdate(
+            if (next) {
+                "[Mode: Watch and guide ON] Only explain what the user should tap or do. Do NOT perform actions or call start_task."
+            } else {
+                "[Mode: Watch and guide OFF] You may execute safe requested actions again."
+            },
+        )
+        syncBottomBar()
+        Log.i(TAG, "Watch and guide toggled: $next")
+    }
+
+    fun setScreenSharingActive(active: Boolean) {
+        _uiState.update { it.copy(isScreenSharing = active) }
+        syncBottomBar()
+    }
+
+    fun onProjectedFrame(base64Jpeg: String) {
+        if (!_uiState.value.isRunning || !_uiState.value.isScreenSharing) return
+        liveClient?.sendVideoFrame(base64Jpeg)
+    }
+
     fun toggleScreenShare() {
         if (!_uiState.value.isRunning) return
-        touchActivity()
-        val next = !_uiState.value.isScreenSharing
-        _uiState.update { it.copy(isScreenSharing = next) }
-        if (next) {
-            startScreenShareLoop()
+        val ctx = appContext ?: return
+        if (_uiState.value.isScreenSharing) {
+            ScreenShareService.stop(ctx)
+            _uiState.update { it.copy(isScreenSharing = false) }
+            syncBottomBar()
+            Log.i(TAG, "Live screen share stopped")
         } else {
-            stopScreenShareLoop()
+            // Request fresh system MediaProjection consent via MainActivity.
+            val intent = Intent(ctx, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_REQUEST_SCREEN_SHARE
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            runCatching { ctx.startActivity(intent) }
         }
-        syncBottomBar()
-        Log.i(TAG, "Live screen share toggled: $next")
     }
 
     private fun startScreenShareLoop() {
@@ -414,6 +443,7 @@ object VoiceSessionManager {
         idleWatchJob?.cancel()
         idleWatchJob = null
         stopScreenShareLoop()
+        appContext?.let { ScreenShareService.stop(it) }
         unregisterNetworkCallback()
         eventJob?.cancel()
         eventJob = null
@@ -544,6 +574,20 @@ object VoiceSessionManager {
             }
 
             Log.i(TAG, "Live tool call: ${call.name}")
+            if (!WatchAndGuidePolicy.isToolAllowed(call.name, _uiState.value.watchAndGuide)) {
+                Log.i(TAG, "Watch & guide blocked mutating tool: ${call.name}")
+                responses.add(
+                    LiveToolResponse(
+                        id = call.id,
+                        name = call.name,
+                        response = buildJsonObject {
+                            put("status", "watch_and_guide")
+                            put("message", "Watch and guide mode is ON. Explain clearly what the user should tap without performing the action.")
+                        },
+                    ),
+                )
+                continue
+            }
             val toolStartMs = System.currentTimeMillis()
             val respObj = when (call.name) {
                 "start_task" -> {
@@ -774,6 +818,7 @@ object VoiceSessionManager {
             interruptChecker = interruptChecker,
             subtaskPlanner = SubtaskPlanner(plannerClient, primary, fallback),
             waitForSettle = { SarthiAccessibilityService.awaitScreenSettle() },
+            latestFrameProvider = { ScreenShareStateHolder.latestFrameBase64 },
             knowledgeContext = knowledgeText,
             askUserHandler = { question ->
                 client.sendTextUpdate("[Needs user answer] $question")
