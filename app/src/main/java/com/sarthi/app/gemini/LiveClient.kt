@@ -70,16 +70,21 @@ class LiveClient(
     private var voiceName: String = LiveProtocol.DEFAULT_VOICE_NAME
 
     @Volatile
+    private var systemInstruction: String = LiveProtocol.LIVE_SYSTEM_INSTRUCTION
+
+    @Volatile
     private var latestResumptionHandle: String? = null
 
     fun start(
         apiKey: String,
         model: String = LiveProtocol.DEFAULT_LIVE_MODEL,
         voiceName: String = LiveProtocol.DEFAULT_VOICE_NAME,
+        systemInstruction: String = LiveProtocol.LIVE_SYSTEM_INSTRUCTION,
     ) {
         this.apiKey = apiKey.trim()
         this.model = model.trim().ifEmpty { LiveProtocol.DEFAULT_LIVE_MODEL }
         this.voiceName = voiceName.trim().ifEmpty { LiveProtocol.DEFAULT_VOICE_NAME }
+        this.systemInstruction = systemInstruction.ifBlank { LiveProtocol.LIVE_SYSTEM_INSTRUCTION }
         if (this.apiKey.isEmpty()) {
             _connectionState.value = LiveConnectionState.ERROR
             return
@@ -189,6 +194,7 @@ class LiveClient(
             val setupMsg = LiveProtocol.buildSetupMessage(
                 model = model,
                 voiceName = voiceName,
+                systemInstruction = systemInstruction,
                 resumptionHandle = latestResumptionHandle,
             )
             webSocket.send(setupMsg)

@@ -58,6 +58,8 @@ object LiveProtocol {
         - If screen sharing is OFF and the user asks "what is on my screen" or to describe an image, call screenshot() first so you actually see the screen.
         - If the user asks to check, read, or describe their notifications (e.g., "what are my notifications?", "meri notifications batao"), call read_notifications() and briefly summarize the important ones in the user's language. Note if protected banking/OTP notifications were hidden or if Notification Access needs to be enabled.
         - If the user asks "show me where X is" or "show me the X setting", call start_task(goal) instructing it to FIND X and call highlight(id, label) instead of opening X directly.
+        - For factual, current-info, comparison, or multi-site web questions (e.g., "search best phones under 20k", "latest AI news", "compare X vs Y", "tell me about Z"), call research_web(query). It searches multiple websites, shows the summarized answer with clickable source links in the floating assistant bubble on screen, and returns the answer for you to speak briefly.
+        - Only call web_search(query) if the user specifically asks to open Chrome or view the full Google search results page.
         - If the user asks to call someone or dial a number (e.g., "call Mom", "Rahul ko call karo", "dial 9876543210"), call call_contact(target) directly. NEVER refuse or tell them to dial manually. Note that calling always shows an on-screen Allow/Deny confirmation card first.
         - For simple instant commands (opening an app, going back, going home), call open_app(name), back(), or home().
         - When the user says "stop", "ruko", "band karo", or "cancel", call stop_task() immediately.
@@ -71,6 +73,8 @@ object LiveProtocol {
         "stop_task",
         "task_status",
         "read_notifications",
+        "research_web",
+        "web_search",
         "call_contact",
         "screenshot",
         "open_app",
@@ -103,6 +107,38 @@ object LiveProtocol {
                     add(noArgDecl("stop_task", "Immediately stop any active phone task (kill switch)."))
                     add(noArgDecl("task_status", "Get current status and latest step of the background phone task."))
                     add(noArgDecl("read_notifications", "Read active phone notifications (app, title, text) and describe them. Protected banking/UPI/password notifications and OTP/PIN codes are hidden automatically."))
+                    add(
+                        buildJsonObject {
+                            put("name", "research_web")
+                            put("description", "Search multiple websites using Google Search grounding, show a Gemini-style floating result bubble with synthesized answer and clickable source links, and return the summary to speak.")
+                            putJsonObject("parameters") {
+                                put("type", "OBJECT")
+                                putJsonObject("properties") {
+                                    putJsonObject("query") {
+                                        put("type", "STRING")
+                                        put("description", "Web search query to research across multiple sites.")
+                                    }
+                                }
+                                putJsonArray("required") { add(JsonPrimitive("query")) }
+                            }
+                        },
+                    )
+                    add(
+                        buildJsonObject {
+                            put("name", "web_search")
+                            put("description", "Open Google search results directly in Chrome (or default browser) immediately in one step.")
+                            putJsonObject("parameters") {
+                                put("type", "OBJECT")
+                                putJsonObject("properties") {
+                                    putJsonObject("query") {
+                                        put("type", "STRING")
+                                        put("description", "Search query to open in Chrome.")
+                                    }
+                                }
+                                putJsonArray("required") { add(JsonPrimitive("query")) }
+                            }
+                        },
+                    )
                     add(
                         buildJsonObject {
                             put("name", "call_contact")

@@ -13,6 +13,9 @@ import com.sarthi.app.agent.TaskStateStore
 import com.sarthi.app.agent.TaskStatus
 import com.sarthi.app.agent.TaskUiState
 import com.sarthi.app.data.ApiKeyStore
+import com.sarthi.app.data.KnowledgeEntry
+import com.sarthi.app.data.KnowledgeFormatter
+import com.sarthi.app.data.KnowledgeStore
 import com.sarthi.app.gemini.GeminiRestClient
 import com.sarthi.app.gemini.KeyTestResult
 import com.sarthi.app.gemini.LiveProtocol
@@ -53,6 +56,9 @@ data class MainUiState(
     val taskState: TaskUiState = TaskUiState(),
     val persistedActiveTask: PersistedTask? = null,
     val history: List<TaskHistoryEntry> = emptyList(),
+    val knowledgeEntries: List<KnowledgeEntry> = emptyList(),
+    val knowledgeKeyInput: String = "",
+    val knowledgeValueInput: String = "",
 )
 
 data class ModelSettings(
@@ -67,6 +73,7 @@ class MainViewModel(
     private val apiKeyStore: ApiKeyStore,
     private val geminiRestClient: GeminiRestClient,
     private val taskStateStore: TaskStateStore? = null,
+    private val knowledgeStore: KnowledgeStore? = null,
     private val interruptChecker: InterruptChecker? = null,
     private val loadModelConfig: () -> ModelSettings = { ModelSettings() },
     private val saveModelConfig: (ModelSettings) -> Unit = { },
@@ -85,6 +92,7 @@ class MainViewModel(
             taskState = TaskUiState(activeModel = initialModels.plannerModel),
             persistedActiveTask = taskStateStore?.loadActiveTask(),
             history = taskStateStore?.loadHistory().orEmpty(),
+            knowledgeEntries = knowledgeStore?.loadEntries().orEmpty(),
         ),
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -94,7 +102,53 @@ class MainViewModel(
     private var pendingUserReply: CompletableDeferred<String?>? = null
 
     fun openSettings() {
-        _uiState.update { it.copy(currentScreen = SarthiScreen.SETTINGS) }
+        _uiState.update {
+            it.copy(
+                currentScreen = SarthiScreen.SETTINGS,
+                knowledgeEntries = knowledgeStore?.loadEntries().orEmpty(),
+            )
+        }
+    }
+
+    fun onKnowledgeKeyChanged(value: String) {
+        _uiState.update { it.copy(knowledgeKeyInput = value) }
+    }
+
+    fun onKnowledgeValueChanged(value: String) {
+        _uiState.update { it.copy(knowledgeValueInput = value) }
+    }
+
+    fun addKnowledgeEntry() {
+        val store = knowledgeStore ?: return
+        val key = _uiState.value.knowledgeKeyInput.trim()
+        val value = _uiState.value.knowledgeValueInput.trim()
+        if (key.isEmpty() || value.isEmpty()) return
+        store.addEntry(key, value, category = "custom")
+        _uiState.update {
+            it.copy(
+                knowledgeEntries = store.loadEntries(),
+                knowledgeKeyInput = "",
+                knowledgeValueInput = "",
+                statusBanner = KeyStatusBanner.Info("Saved to local knowledge base ($key). Restart Voice to apply to active sessions."),
+            )
+        }
+    }
+
+    fun deleteKnowledgeEntry(id: String) {
+        val store = knowledgeStore ?: return
+        store.deleteEntry(id)
+        _uiState.update { it.copy(knowledgeEntries = store.loadEntries()) }
+    }
+
+    fun resetKnowledgeDefaults() {
+        val store = knowledgeStore ?: return
+        val defaults = store.resetDefaults()
+        _uiState.update {
+            it.copy(
+                knowledgeEntries = defaults,
+                statusBanner = KeyStatusBanner.Info("Knowledge base reset to default developer profile."),
+            )
+        }
     }
 
     fun openHistory() {
@@ -255,17 +309,22 @@ class MainViewModel(
         val primary = _uiState.value.plannerModel.trim().ifEmpty { GeminiRestClient.DEFAULT_PLANNER_MODEL }
         val fallback = _uiState.value.fallbackModel.trim().ifEmpty { GeminiRestClient.FALLBACK_PLANNER_MODEL }
         val thinking = _uiState.value.thinkingLevel.trim().ifEmpty { GeminiRestClient.DEFAULT_THINKING_LEVEL }
-        val configuredClient = GeminiRestClient(thinkingLevelOverride = thinking)
+        // Fast "low" thinking for UI action steps; full configured thinking level for subtask planning.
+        val stepClient = GeminiRestClient(thinkingLevelOverride = "low")
+        val plannerClient = GeminiRestClient(thinkingLevelOverride = thinking)
         val killSwitch = SarthiAccessibilityService.getKillSwitchController() ?: fallbackKillSwitch
         SarthiAccessibilityService.clearUserTouchFlag()
 
         val planner = SubtaskPlanner(
-            geminiClient = configuredClient,
+            geminiClient = plannerClient,
             primaryModel = primary,
             fallbackModel = fallback,
         )
+        val knowledgeText = KnowledgeFormatter.formatForPrompt(
+            knowledgeStore?.loadEntries().orEmpty(),
+        )
         val runner = TaskRunner(
-            geminiClient = configuredClient,
+            geminiClient = stepClient,
             executeAction = { action -> SarthiAccessibilityService.executeAction(action) },
             killSwitch = killSwitch,
             primaryModel = primary,
@@ -273,6 +332,8 @@ class MainViewModel(
             taskStateStore = taskStateStore,
             interruptChecker = interruptChecker,
             subtaskPlanner = planner,
+            waitForSettle = { SarthiAccessibilityService.awaitScreenSettle() },
+            knowledgeContext = knowledgeText,
             askUserHandler = {
                 val deferred = CompletableDeferred<String?>()
                 pendingUserReply = deferred
@@ -421,6 +482,7 @@ class MainViewModel(
         private val apiKeyStore: ApiKeyStore,
         private val geminiRestClient: GeminiRestClient,
         private val taskStateStore: TaskStateStore,
+        private val knowledgeStore: KnowledgeStore,
         private val interruptChecker: InterruptChecker,
         private val loadModelConfig: () -> ModelSettings,
         private val saveModelConfig: (ModelSettings) -> Unit,
@@ -432,6 +494,7 @@ class MainViewModel(
                 apiKeyStore = apiKeyStore,
                 geminiRestClient = geminiRestClient,
                 taskStateStore = taskStateStore,
+                knowledgeStore = knowledgeStore,
                 interruptChecker = interruptChecker,
                 loadModelConfig = loadModelConfig,
                 saveModelConfig = saveModelConfig,

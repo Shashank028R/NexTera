@@ -45,6 +45,7 @@ fun HomeScreen(
     isNotificationAccessEnabled: Boolean,
     callingPermissionsGranted: Boolean,
     notificationsGranted: Boolean,
+    dailyRequestCount: Int,
     voiceState: VoiceUiState,
     taskInput: String,
     userReplyInput: String,
@@ -135,6 +136,21 @@ fun HomeScreen(
                         Text("Accessibility", style = MaterialTheme.typography.labelMedium)
                         Text(
                             if (isAccessibilityEnabled) "ON" else "OFF",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+                Card(
+                    modifier = Modifier.weight(1f),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    ),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text("Requests", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            "$dailyRequestCount today",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                         )

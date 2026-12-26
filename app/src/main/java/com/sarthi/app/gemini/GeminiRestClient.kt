@@ -58,6 +58,21 @@ sealed class GenerateStepResult {
     ) : GenerateStepResult()
 }
 
+data class GroundedSource(
+    val title: String,
+    val uri: String,
+)
+
+sealed class GroundedSearchResult {
+    data class Success(
+        val query: String,
+        val answer: String,
+        val sources: List<GroundedSource>,
+    ) : GroundedSearchResult()
+
+    data class Failure(val message: String) : GroundedSearchResult()
+}
+
 interface GeminiPlannerClient {
     suspend fun generateNextStep(
         apiKey: String,
@@ -183,6 +198,132 @@ class GeminiRestClient(
         firstAttempt
     }
 
+    /**
+     * Searches multiple live web sources using Gemini Google Search grounding
+     * (`tools: [{"googleSearch": {}}]`) and returns the synthesized answer plus
+     * clickable source titles/URLs from `groundingMetadata.groundingChunks`.
+     */
+    suspend fun searchWebGrounded(
+        apiKey: String,
+        query: String,
+        model: String = DEFAULT_PLANNER_MODEL,
+        fallbackModel: String = FALLBACK_PLANNER_MODEL,
+    ): GroundedSearchResult = withContext(Dispatchers.IO) {
+        val trimmedKey = apiKey.trim()
+        val cleanQuery = query.trim()
+        if (trimmedKey.isEmpty()) return@withContext GroundedSearchResult.Failure("API key is not configured.")
+        if (cleanQuery.isEmpty()) return@withContext GroundedSearchResult.Failure("Search query is empty.")
+
+        val payload = buildJsonObject {
+            putJsonObject("systemInstruction") {
+                putJsonArray("parts") {
+                    add(
+                        buildJsonObject {
+                            put(
+                                "text",
+                                "Search multiple reliable web sources for the user's query and answer clearly and concisely in 3 to 6 short lines. Include key facts, dates, or comparisons. Do not use markdown asterisks.",
+                            )
+                        },
+                    )
+                }
+            }
+            putJsonArray("contents") {
+                add(
+                    buildJsonObject {
+                        put("role", "user")
+                        putJsonArray("parts") {
+                            add(buildJsonObject { put("text", cleanQuery) })
+                        }
+                    },
+                )
+            }
+            putJsonArray("tools") {
+                add(
+                    buildJsonObject {
+                        putJsonObject("googleSearch") {}
+                    },
+                )
+            }
+        }
+
+        val first = executeGroundedSearch(trimmedKey, model, cleanQuery, payload)
+        if (first is GroundedSearchResult.Failure && fallbackModel.isNotBlank() && fallbackModel != model) {
+            return@withContext executeGroundedSearch(trimmedKey, fallbackModel, cleanQuery, payload)
+        }
+        first
+    }
+
+    private fun executeGroundedSearch(
+        apiKey: String,
+        model: String,
+        query: String,
+        payload: JsonObject,
+    ): GroundedSearchResult {
+        RequestCounter.recordRequest()
+        val url = "${baseUrl.trimEnd('/')}/v1beta/models/$model:generateContent"
+        val body = json.encodeToString(payload).toRequestBody(JSON_MEDIA_TYPE)
+        val request = Request.Builder()
+            .url(url)
+            .post(body)
+            .header(API_KEY_HEADER, apiKey)
+            .header("Content-Type", "application/json")
+            .build()
+
+        return try {
+            client.newCall(request).execute().use { response ->
+                val bodyString = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@use GroundedSearchResult.Failure(formatHttpError(response.code, bodyString))
+                }
+                parseGroundedSearchResponse(query, bodyString)
+            }
+        } catch (e: java.net.SocketTimeoutException) {
+            GroundedSearchResult.Failure("Timed out searching the web with $model.")
+        } catch (e: IOException) {
+            val detail = e.message?.takeIf { it.isNotBlank() } ?: "Unable to reach server."
+            GroundedSearchResult.Failure("Network error: $detail")
+        }
+    }
+
+    internal fun parseGroundedSearchResponse(query: String, bodyString: String): GroundedSearchResult {
+        return runCatching {
+            val root = json.parseToJsonElement(bodyString).jsonObject
+            val candidate = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                ?: return GroundedSearchResult.Failure("No search answer returned.")
+            val parts = candidate["content"]?.jsonObject?.get("parts")?.jsonArray ?: buildJsonArray {}
+            val answer = parts.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                if (obj["thought"]?.jsonPrimitive?.contentOrNull == "true") return@mapNotNull null
+                obj["text"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            }.joinToString("\n").trim()
+
+            if (answer.isEmpty()) {
+                return GroundedSearchResult.Failure("Search returned an empty answer.")
+            }
+
+            val seenUris = mutableSetOf<String>()
+            val sources = mutableListOf<GroundedSource>()
+            val chunks = candidate["groundingMetadata"]?.jsonObject?.get("groundingChunks")?.jsonArray
+            chunks?.forEach { chunkEl ->
+                val web = (chunkEl as? JsonObject)?.get("web")?.jsonObject ?: return@forEach
+                val uri = web["uri"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (!uri.startsWith("https://") && !uri.startsWith("http://")) return@forEach
+                if (!seenUris.add(uri)) return@forEach
+                val title = web["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    .ifEmpty { uri.removePrefix("https://").removePrefix("http://").substringBefore("/") }
+                sources.add(GroundedSource(title = title.take(40), uri = uri))
+            }
+
+            GroundedSearchResult.Success(
+                query = query,
+                answer = answer,
+                sources = sources.take(6),
+            )
+        }.getOrElse { error ->
+            GroundedSearchResult.Failure("Failed to parse search response: ${error.javaClass.simpleName}")
+        }
+    }
+
     private fun buildGenerateRequest(
         systemInstruction: String,
         contents: JsonArray,
@@ -210,6 +351,7 @@ class GeminiRestClient(
         model: String,
         payload: JsonObject,
     ): GenerateStepResult {
+        RequestCounter.recordRequest()
         val url = "${baseUrl.trimEnd('/')}/v1beta/models/$model:generateContent"
         val body = json.encodeToString(payload).toRequestBody(JSON_MEDIA_TYPE)
         val request = Request.Builder()
@@ -357,9 +499,9 @@ class GeminiRestClient(
 
         private val sharedClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .writeTimeout(10, TimeUnit.SECONDS)
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(12, TimeUnit.SECONDS)
+                .writeTimeout(8, TimeUnit.SECONDS)
                 .build()
         }
 

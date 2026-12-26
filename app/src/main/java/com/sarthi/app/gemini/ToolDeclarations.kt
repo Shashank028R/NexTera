@@ -35,6 +35,7 @@ object ToolDeclarations {
         "notifications",
         "open_app",
         "open_settings",
+        "web_search",
         "call_contact",
         "wait",
         "ask_user",
@@ -155,6 +156,14 @@ object ToolDeclarations {
                     )
                     add(
                         tool(
+                            name = "web_search",
+                            description = "Open Google search results directly in Chrome (or default browser) in one instant step. Use whenever the user wants to search the web or look up results online.",
+                            properties = mapOf("query" to stringProp("Search query text.")),
+                            required = listOf("query"),
+                        ),
+                    )
+                    add(
+                        tool(
                             name = "call_contact",
                             description = "Look up a contact by name or phone number and place a call (always triggers a SafetyGate Allow/Deny confirmation card first).",
                             properties = mapOf("target" to stringProp("Contact display name or phone number.")),
@@ -228,6 +237,7 @@ object ToolDeclarations {
         "notifications" -> AgentAction.Notifications
         "open_app" -> args.stringArg("name")?.trim()?.takeIf { it.isNotEmpty() }?.let { AgentAction.OpenApp(it) }
         "open_settings" -> args.stringArg("page")?.trim()?.takeIf { it.isNotEmpty() }?.let { AgentAction.OpenSettings(it) }
+        "web_search" -> args.stringArg("query")?.trim()?.takeIf { it.isNotEmpty() }?.let { AgentAction.WebSearch(it) }
         "call_contact" -> args.stringArg("target")?.trim()?.takeIf { it.isNotEmpty() }?.let { AgentAction.CallContact(it) }
         "wait" -> AgentAction.Wait((args.longArg("ms") ?: 1000L).coerceIn(0L, 10_000L))
         "ask_user" -> args.stringArg("question")?.trim()?.takeIf { it.isNotEmpty() }?.let { AgentAction.AskUser(it) }

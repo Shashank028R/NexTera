@@ -34,6 +34,7 @@ sealed class AgentAction {
     data object Notifications : AgentAction()
     data class OpenApp(val name: String) : AgentAction()
     data class OpenSettings(val page: String) : AgentAction()
+    data class WebSearch(val query: String) : AgentAction()
     data class CallContact(val target: String) : AgentAction()
     data class Wait(val ms: Long) : AgentAction()
     data class AskUser(val question: String) : AgentAction()
@@ -56,6 +57,7 @@ sealed class AgentAction {
         Notifications -> "Open Notifications"
         is OpenApp -> "Open app \"$name\""
         is OpenSettings -> "Open Settings ($page)"
+        is WebSearch -> "Search web for \"$query\""
         is CallContact -> "Call \"$target\""
         is Wait -> "Wait ${ms}ms"
         is AskUser -> "Ask user"

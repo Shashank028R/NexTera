@@ -204,11 +204,12 @@ class ScreenReader(
             sanitizedText = REDACTED_PASSWORD
             val rawDesc = raw.contentDescription?.trim()
             val rawText = raw.text?.trim()
-            sanitizedDesc = rawDesc?.takeIf { it.isNotEmpty() && it != rawText }
+            sanitizedDesc = rawDesc?.takeIf { it.isNotEmpty() && it != rawText }?.let(::trimNodeText)
             passwordFlag = true
         } else {
-            val cleanText = raw.text?.trim()?.takeIf { it.isNotEmpty() }
-            val cleanDesc = raw.contentDescription?.trim()?.takeIf { it.isNotEmpty() && it != cleanText }
+            val cleanText = raw.text?.trim()?.takeIf { it.isNotEmpty() }?.let(::trimNodeText)
+            val cleanDesc = raw.contentDescription?.trim()?.takeIf { it.isNotEmpty() }?.let(::trimNodeText)
+                ?.takeIf { it != cleanText }
             sanitizedText = cleanText
             sanitizedDesc = cleanDesc
             passwordFlag = null
@@ -227,9 +228,13 @@ class ScreenReader(
         )
     }
 
+    private fun trimNodeText(value: String): String =
+        if (value.length > MAX_NODE_TEXT_CHARS) value.take(MAX_NODE_TEXT_CHARS) + "…" else value
+
     companion object {
         const val REDACTED_PASSWORD = "[REDACTED]"
-        const val DEFAULT_MAX_NODES = 150
-        const val DEFAULT_MAX_JSON_CHARS = 8_000
+        const val DEFAULT_MAX_NODES = 120
+        const val DEFAULT_MAX_JSON_CHARS = 6_000
+        const val MAX_NODE_TEXT_CHARS = 180
     }
 }

@@ -28,8 +28,10 @@ import com.sarthi.app.access.SarthiAccessibilityService
 import com.sarthi.app.agent.AndroidInterruptChecker
 import com.sarthi.app.agent.FileTaskStateStore
 import com.sarthi.app.data.EncryptedApiKeyStore
+import com.sarthi.app.data.FileKnowledgeStore
 import com.sarthi.app.gemini.GeminiRestClient
 import com.sarthi.app.gemini.LiveProtocol
+import com.sarthi.app.gemini.RequestCounter
 import com.sarthi.app.notifications.NexTeraNotificationListenerService
 import com.sarthi.app.ui.HistoryScreen
 import com.sarthi.app.ui.HomeScreen
@@ -47,6 +49,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels {
         val modelPrefs = applicationContext.getSharedPreferences("nextera_model_prefs", MODE_PRIVATE)
         val taskStore = FileTaskStateStore.create(applicationContext)
+        val knowledgeStore = FileKnowledgeStore.create(applicationContext)
         val interruptChecker = AndroidInterruptChecker(
             context = applicationContext,
             userTouchedFlag = { SarthiAccessibilityService.consumeUserTouchFlag() },
@@ -55,6 +58,7 @@ class MainActivity : ComponentActivity() {
             apiKeyStore = EncryptedApiKeyStore.create(applicationContext),
             geminiRestClient = GeminiRestClient(),
             taskStateStore = taskStore,
+            knowledgeStore = knowledgeStore,
             interruptChecker = interruptChecker,
             loadModelConfig = {
                 ModelSettings(
@@ -96,6 +100,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        RequestCounter.init(applicationContext)
         if (isVoiceStartIntent(intent)) {
             pendingShortcutVoiceStart = true
         }
@@ -105,6 +110,7 @@ class MainActivity : ComponentActivity() {
             SarthiTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val voiceState by VoiceSessionManager.uiState.collectAsStateWithLifecycle()
+                val dailyRequestCount by RequestCounter.todayCount.collectAsStateWithLifecycle()
                 val serviceConnected by SarthiAccessibilityService.isConnected.collectAsStateWithLifecycle()
                 var enabledInSettings by remember {
                     mutableStateOf(SarthiAccessibilityService.isEnabledInSettings(this))
@@ -172,6 +178,7 @@ class MainActivity : ComponentActivity() {
                                 Manifest.permission.POST_NOTIFICATIONS,
                             ) == PackageManager.PERMISSION_GRANTED
                             viewModel.refreshPersistedState()
+                            RequestCounter.refresh()
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
@@ -270,6 +277,7 @@ class MainActivity : ComponentActivity() {
                                 isNotificationAccessEnabled = notificationAccessEnabled,
                                 callingPermissionsGranted = callingPermissionsGranted,
                                 notificationsGranted = notificationsGranted,
+                                dailyRequestCount = dailyRequestCount,
                                 voiceState = voiceState,
                                 taskInput = uiState.taskInput,
                                 userReplyInput = uiState.userReplyInput,
@@ -310,6 +318,7 @@ class MainActivity : ComponentActivity() {
 
                     SarthiScreen.SETTINGS -> SettingsScreen(
                         uiState = uiState,
+                        dailyRequestCount = dailyRequestCount,
                         onApiKeyChanged = viewModel::onApiKeyInputChanged,
                         onSaveKey = viewModel::saveApiKey,
                         onTestKey = viewModel::testApiKey,
@@ -320,6 +329,11 @@ class MainActivity : ComponentActivity() {
                         onLiveVoiceNameChanged = viewModel::onLiveVoiceNameChanged,
                         onThinkingLevelChanged = viewModel::onThinkingLevelChanged,
                         onSaveModels = viewModel::saveModels,
+                        onKnowledgeKeyChanged = viewModel::onKnowledgeKeyChanged,
+                        onKnowledgeValueChanged = viewModel::onKnowledgeValueChanged,
+                        onAddKnowledge = viewModel::addKnowledgeEntry,
+                        onDeleteKnowledge = viewModel::deleteKnowledgeEntry,
+                        onResetKnowledge = viewModel::resetKnowledgeDefaults,
                         onBack = viewModel::navigateHome,
                     )
 

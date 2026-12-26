@@ -86,6 +86,8 @@ class TaskRunner(
     private val taskStateStore: TaskStateStore? = null,
     private val interruptChecker: InterruptChecker? = null,
     private val subtaskPlanner: SubtaskPlanner? = null,
+    private val waitForSettle: (suspend () -> Unit)? = null,
+    private val knowledgeContext: String = "",
     private val askUserHandler: suspend (String) -> String?,
     private val logEvent: (String) -> Unit = {},
     private val onStateUpdate: (TaskUiState) -> Unit,
@@ -305,6 +307,7 @@ class TaskRunner(
                 )
                 val elapsedMs = System.currentTimeMillis() - callStartMs
                 logEvent("Step $currentStep: model=$activeModel elapsed=${elapsedMs}ms result=${response.javaClass.simpleName}")
+                emit(TaskStatus.RUNNING, StepLogKind.INFO, "← $activeModel (${elapsedMs}ms)")
 
                 if (isStopped()) {
                     return persistAndFinish(TaskStatus.STOPPED, "Stopped by kill switch.", StepLogKind.SAFETY)
@@ -407,7 +410,7 @@ class TaskRunner(
                                 if (recoveryResult.recovered) {
                                     repeatCount = 0
                                     lastActionKey = null
-                                    if (settleDelayMs > 0) delay(settleDelayMs)
+                                    settleAfterAction()
                                     latestScreen = observeScreen()
                                     taskStateStore?.saveActiveTask(snapshot("RUNNING"))
                                     val recMsg = buildJsonObject {
@@ -518,8 +521,8 @@ class TaskRunner(
                                     }
                                 } else {
                                     emit(TaskStatus.RUNNING, StepLogKind.INFO, "✓ ${result.message}")
-                                    if (settleDelayMs > 0 && action !is AgentAction.Wait) {
-                                        delay(settleDelayMs)
+                                    if (action !is AgentAction.Wait) {
+                                        settleAfterAction()
                                     }
                                     latestScreen = observeScreen()
                                     // Advance subtask indicator gently when screen progresses on open_app / install steps.
@@ -668,6 +671,15 @@ class TaskRunner(
         }
     }
 
+    private suspend fun settleAfterAction() {
+        val waiter = waitForSettle
+        if (waiter != null) {
+            waiter()
+        } else if (settleDelayMs > 0) {
+            delay(settleDelayMs)
+        }
+    }
+
     private fun extractForegroundPackage(screenJson: String): String = runCatching {
         json.parseToJsonElement(screenJson).jsonObject["package"]?.jsonPrimitive?.contentOrNull.orEmpty()
     }.getOrDefault("")
@@ -698,10 +710,15 @@ class TaskRunner(
         var attempt = 0
 
         while (true) {
+            val effectiveSystemPrompt = if (knowledgeContext.isBlank()) {
+                SYSTEM_PROMPT
+            } else {
+                "$SYSTEM_PROMPT\n\n$knowledgeContext"
+            }
             val result = geminiClient.generateNextStep(
                 apiKey = apiKey,
                 model = model,
-                systemInstruction = SYSTEM_PROMPT,
+                systemInstruction = effectiveSystemPrompt,
                 contents = contents,
                 tools = toolsJson,
             )
@@ -905,6 +922,7 @@ class TaskRunner(
             12. To clear/remove/delete text written inside an editable textbox or search bar, call type_text(id, "") with an empty string (or tap the field's visible Clear / X button if one exists), then verify on the next screen read that the field is empty.
             13. To check or summarize the user's notifications, call read_notifications() (protected banking/UPI/password notifications and OTP codes are automatically hidden).
             14. To call a contact or phone number, call call_contact(target) directly (it always asks for on-screen Allow/Deny confirmation before dialing).
+            15. To search the web / Google / Chrome and show results, call web_search(query) directly in one step instead of opening Chrome and typing manually.
         """.trimIndent()
     }
 }

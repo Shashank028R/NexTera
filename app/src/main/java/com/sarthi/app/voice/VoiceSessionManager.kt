@@ -12,8 +12,11 @@ import com.sarthi.app.agent.TaskRunner
 import com.sarthi.app.agent.TaskStatus
 import com.sarthi.app.agent.TaskUiState
 import com.sarthi.app.data.EncryptedApiKeyStore
+import com.sarthi.app.data.FileKnowledgeStore
+import com.sarthi.app.data.KnowledgeFormatter
 import com.sarthi.app.gemini.GeminiRestClient
 import com.sarthi.app.gemini.GeminiToolCall
+import com.sarthi.app.gemini.GroundedSearchResult
 import com.sarthi.app.gemini.LiveClient
 import com.sarthi.app.gemini.LiveConnectionState
 import com.sarthi.app.gemini.LiveProtocol
@@ -61,6 +64,17 @@ data class VoiceUiState(
     val transcriptLog: List<VoiceTranscriptEntry> = emptyList(),
 )
 
+object IdleSessionPolicy {
+    const val DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000L
+
+    fun shouldClose(
+        nowMs: Long,
+        lastActivityAtMs: Long,
+        isBusy: Boolean,
+        timeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS,
+    ): Boolean = !isBusy && (nowMs - lastActivityAtMs) >= timeoutMs
+}
+
 /**
  * Coordinates Gemini Live WebSocket, full-duplex mic/speaker audio, network reconnects,
  * and asynchronous TaskRunner execution with progress reporting.
@@ -71,6 +85,7 @@ object VoiceSessionManager {
     private const val TAG = "Sarthi"
     private const val MAX_TRANSCRIPT_ENTRIES = 40
     private const val SCREEN_SHARE_INTERVAL_MS = 2_000L
+    private const val IDLE_CHECK_INTERVAL_MS = 30_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _uiState = MutableStateFlow(VoiceUiState())
@@ -98,6 +113,12 @@ object VoiceSessionManager {
 
     @Volatile
     private var screenShareJob: Job? = null
+
+    @Volatile
+    private var idleWatchJob: Job? = null
+
+    @Volatile
+    private var lastActivityAtMs: Long = 0L
 
     @Volatile
     private var activeTaskJob: Job? = null
@@ -209,15 +230,59 @@ object VoiceSessionManager {
             OverlayControlCallbacks(
                 onToggleScreenShare = { toggleScreenShare() },
                 onToggleMute = { toggleMute() },
+                onStopAll = {
+                    activeTaskJob?.cancel()
+                    activeTaskJob = null
+                    VoiceForegroundService.stop(appCtx)
+                },
             ),
         )
         syncBottomBar()
-        client.start(apiKey = apiKey, model = liveModel, voiceName = voiceName)
+        lastActivityAtMs = System.currentTimeMillis()
+        startIdleWatcher(appCtx)
+        val knowledgeText = KnowledgeFormatter.formatForPrompt(
+            FileKnowledgeStore.create(appCtx).loadEntries(),
+        )
+        val liveInstruction = if (knowledgeText.isBlank()) {
+            LiveProtocol.LIVE_SYSTEM_INSTRUCTION
+        } else {
+            "${LiveProtocol.LIVE_SYSTEM_INSTRUCTION}\n\n$knowledgeText"
+        }
+        client.start(
+            apiKey = apiKey,
+            model = liveModel,
+            voiceName = voiceName,
+            systemInstruction = liveInstruction,
+        )
         Log.i(TAG, "VoiceSessionManager started (model=$liveModel, voice=$voiceName)")
         return true
     }
 
+    private fun touchActivity() {
+        lastActivityAtMs = System.currentTimeMillis()
+    }
+
+    private fun startIdleWatcher(context: Context) {
+        idleWatchJob?.cancel()
+        idleWatchJob = scope.launch {
+            while (isActive && _uiState.value.isRunning) {
+                delay(IDLE_CHECK_INTERVAL_MS)
+                val state = _uiState.value
+                val isBusy = state.isSpeaking || state.isScreenSharing || activeTaskJob?.isActive == true
+                if (IdleSessionPolicy.shouldClose(System.currentTimeMillis(), lastActivityAtMs, isBusy)) {
+                    Log.i(TAG, "Closing idle Live voice session after timeout")
+                    _uiState.update {
+                        it.copy(errorMessage = "Voice session closed after 5 minutes of inactivity.")
+                    }
+                    VoiceForegroundService.stop(context)
+                    break
+                }
+            }
+        }
+    }
+
     fun toggleMute() {
+        touchActivity()
         val next = !_uiState.value.isMuted
         audioEngine?.setMuted(next)
         _uiState.update { it.copy(isMuted = next, audioLevel = if (next && !it.isSpeaking) 0f else it.audioLevel) }
@@ -226,6 +291,7 @@ object VoiceSessionManager {
 
     fun toggleScreenShare() {
         if (!_uiState.value.isRunning) return
+        touchActivity()
         val next = !_uiState.value.isScreenSharing
         _uiState.update { it.copy(isScreenSharing = next) }
         if (next) {
@@ -294,6 +360,8 @@ object VoiceSessionManager {
     }
 
     fun stop() {
+        idleWatchJob?.cancel()
+        idleWatchJob = null
         stopScreenShareLoop()
         unregisterNetworkCallback()
         eventJob?.cancel()
@@ -335,6 +403,7 @@ object VoiceSessionManager {
     ) {
         when (event) {
             is LiveServerEvent.AudioChunk -> {
+                touchActivity()
                 val wasSpeaking = _uiState.value.isSpeaking
                 _uiState.update { it.copy(isSpeaking = true, isThinking = false) }
                 if (!wasSpeaking) syncBottomBar()
@@ -355,6 +424,7 @@ object VoiceSessionManager {
             }
 
             is LiveServerEvent.InputTranscript -> {
+                touchActivity()
                 userTranscriptBuffer.append(event.text)
                 _uiState.update {
                     it.copy(
@@ -374,6 +444,7 @@ object VoiceSessionManager {
             }
 
             is LiveServerEvent.ToolCall -> {
+                touchActivity()
                 scope.launch {
                     handleToolCalls(event.calls, client)
                 }
@@ -441,6 +512,62 @@ object VoiceSessionManager {
                         }
 
                         else -> toActionResponse(result)
+                    }
+                }
+
+                "research_web" -> {
+                    val query = call.args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val ctx = appContext
+                    val apiKey = ctx?.let { EncryptedApiKeyStore.create(it).loadKey().orEmpty() }.orEmpty()
+                    if (query.isEmpty()) {
+                        buildJsonObject {
+                            put("status", "error")
+                            put("message", "query is required")
+                        }
+                    } else if (apiKey.isBlank()) {
+                        buildJsonObject {
+                            put("status", "error")
+                            put("message", "API key not configured.")
+                        }
+                    } else {
+                        val prefs = ctx!!.getSharedPreferences("nextera_model_prefs", Context.MODE_PRIVATE)
+                        val primary = prefs.getString("planner_model", GeminiRestClient.DEFAULT_PLANNER_MODEL)
+                            ?: GeminiRestClient.DEFAULT_PLANNER_MODEL
+                        val fallback = prefs.getString("fallback_model", GeminiRestClient.FALLBACK_PLANNER_MODEL)
+                            ?: GeminiRestClient.FALLBACK_PLANNER_MODEL
+                        when (val result = GeminiRestClient().searchWebGrounded(apiKey, query, primary, fallback)) {
+                            is GroundedSearchResult.Success -> {
+                                SarthiAccessibilityService.showSearchResultBubble(
+                                    query = result.query,
+                                    answer = result.answer,
+                                    sources = result.sources,
+                                )
+                                buildJsonObject {
+                                    put("status", "ok")
+                                    put("answer", result.answer)
+                                    put("source_count", result.sources.size)
+                                    put("sources", result.sources.joinToString(", ") { it.title })
+                                    put("message", "Shown in floating bubble with clickable sources. Speak a brief 1-2 sentence takeaway.")
+                                }
+                            }
+
+                            is GroundedSearchResult.Failure -> buildJsonObject {
+                                put("status", "error")
+                                put("message", result.message)
+                            }
+                        }
+                    }
+                }
+
+                "web_search" -> {
+                    val query = call.args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (query.isEmpty()) {
+                        buildJsonObject {
+                            put("status", "error")
+                            put("message", "query is required")
+                        }
+                    } else {
+                        toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.WebSearch(query)))
                     }
                 }
 
@@ -525,7 +652,9 @@ object VoiceSessionManager {
 
         val killSwitch = SarthiAccessibilityService.getKillSwitchController() ?: fallbackKillSwitch
         var lastNotifiedMessage: String? = null
-        val geminiClient = GeminiRestClient(thinkingLevelOverride = thinking)
+        // Use fast "low" thinking for routine UI action steps; keep user's configured level for SubtaskPlanner.
+        val stepClient = GeminiRestClient(thinkingLevelOverride = "low")
+        val plannerClient = GeminiRestClient(thinkingLevelOverride = thinking)
         val taskStore = FileTaskStateStore.create(ctx)
         val interruptChecker = AndroidInterruptChecker(
             context = ctx,
@@ -533,15 +662,20 @@ object VoiceSessionManager {
         )
         SarthiAccessibilityService.clearUserTouchFlag()
 
+        val knowledgeText = KnowledgeFormatter.formatForPrompt(
+            FileKnowledgeStore.create(ctx).loadEntries(),
+        )
         val runner = TaskRunner(
-            geminiClient = geminiClient,
+            geminiClient = stepClient,
             executeAction = { action -> SarthiAccessibilityService.executeAction(action) },
             killSwitch = killSwitch,
             primaryModel = primary,
             fallbackModel = fallback,
             taskStateStore = taskStore,
             interruptChecker = interruptChecker,
-            subtaskPlanner = SubtaskPlanner(geminiClient, primary, fallback),
+            subtaskPlanner = SubtaskPlanner(plannerClient, primary, fallback),
+            waitForSettle = { SarthiAccessibilityService.awaitScreenSettle() },
+            knowledgeContext = knowledgeText,
             askUserHandler = { question ->
                 client.sendTextUpdate("[Needs user answer] $question")
                 null // Voice does not bypass on-screen input; user can answer in text mode if needed.

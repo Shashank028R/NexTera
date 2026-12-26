@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun SettingsScreen(
     uiState: MainUiState,
+    dailyRequestCount: Int,
     onApiKeyChanged: (String) -> Unit,
     onSaveKey: () -> Unit,
     onTestKey: () -> Unit,
@@ -47,9 +49,38 @@ fun SettingsScreen(
     onLiveVoiceNameChanged: (String) -> Unit,
     onThinkingLevelChanged: (String) -> Unit,
     onSaveModels: () -> Unit,
+    onKnowledgeKeyChanged: (String) -> Unit,
+    onKnowledgeValueChanged: (String) -> Unit,
+    onAddKnowledge: () -> Unit,
+    onDeleteKnowledge: (String) -> Unit,
+    onResetKnowledge: () -> Unit,
     onBack: () -> Unit,
 ) {
     var showKeyText by remember { mutableStateOf(false) }
+    var showForgetDialog by remember { mutableStateOf(false) }
+
+    if (showForgetDialog) {
+        AlertDialog(
+            onDismissRequest = { showForgetDialog = false },
+            title = { Text("Forget API key?") },
+            text = { Text("This deletes your encrypted Gemini API key from this device.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showForgetDialog = false
+                        onClearKey()
+                    },
+                ) {
+                    Text("Forget key")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showForgetDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -154,10 +185,24 @@ fun SettingsScreen(
 
             if (uiState.hasSavedKey) {
                 TextButton(
-                    onClick = onClearKey,
+                    onClick = { showForgetDialog = true },
                     enabled = !uiState.isTesting,
                 ) {
-                    Text("Clear saved key")
+                    Text("Forget key")
+                }
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("Daily usage", style = MaterialTheme.typography.titleSmall)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Today's Gemini requests: $dailyRequestCount",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
             }
 
@@ -308,6 +353,67 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Save model settings")
+                    }
+                }
+            }
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Local knowledge base", style = MaterialTheme.typography.titleSmall)
+                        TextButton(onClick = onResetKnowledge) {
+                            Text("Reset defaults")
+                        }
+                    }
+                    Text(
+                        text = "Stored only on this device. Used by NexTera Voice and tasks to answer questions about you and its developer.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = uiState.knowledgeKeyInput,
+                        onValueChange = onKnowledgeKeyChanged,
+                        label = { Text("Topic / label (e.g., Email, College)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = uiState.knowledgeValueInput,
+                        onValueChange = onKnowledgeValueChanged,
+                        label = { Text("Detail") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = onAddKnowledge,
+                        enabled = uiState.knowledgeKeyInput.isNotBlank() && uiState.knowledgeValueInput.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Save to knowledge base")
+                    }
+                    for (entry in uiState.knowledgeEntries) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(entry.key, style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    entry.value,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = { onDeleteKnowledge(entry.id) }) {
+                                Text("Delete")
+                            }
+                        }
                     }
                 }
             }

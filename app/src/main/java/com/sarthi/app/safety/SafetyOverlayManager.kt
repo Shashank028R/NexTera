@@ -22,12 +22,15 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.sarthi.app.MainActivity
+import com.sarthi.app.gemini.GroundedSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -36,6 +39,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 data class OverlayControlCallbacks(
     val onToggleScreenShare: () -> Unit,
     val onToggleMute: () -> Unit,
+    val onStopAll: () -> Unit = {},
 )
 
 /**
@@ -74,6 +78,7 @@ class SafetyOverlayManager(
     private var controlCallbacks: OverlayControlCallbacks? = null
 
     private var confirmCardView: View? = null
+    private var searchBubbleView: View? = null
     private var highlightView: View? = null
     private var highlightDismissRunnable: Runnable? = null
     private var activeConfirmDeferred: CompletableDeferred<Boolean>? = null
@@ -83,13 +88,8 @@ class SafetyOverlayManager(
         mainHandler.post {
             activeConfirmDeferred?.complete(false)
             dismissConfirmCardInternal()
+            dismissSearchBubbleInternal()
             dismissHighlightInternal()
-            if (isBarVisible) {
-                lastStatus = if (lastScreenSharing) "Sharing" else "Live"
-                barStatusText?.text = lastStatus
-            } else {
-                updatePillStateInternal(statusText = null, isActive = false)
-            }
             Toast.makeText(context, "NexTera stopped", Toast.LENGTH_SHORT).show()
         }
     }
@@ -98,16 +98,21 @@ class SafetyOverlayManager(
         controlCallbacks = callbacks
     }
 
+    /**
+     * Registers kill-switch listener and optional notification.
+     * Does NOT show the floating STOP bubble on idle; it only appears while
+     * Voice or an active task is running.
+     */
     fun showKillSwitch() {
         killSwitch.addStopListener(stopListener)
         mainHandler.post {
-            showStopPillInternal()
             showKillSwitchNotification()
         }
     }
 
     /**
      * Shows or hides the collapsible bottom bar while Live Voice is running over other apps.
+     * When hidden, no idle STOP pill is left on screen.
      */
     fun updateVoiceBottomBar(
         visible: Boolean,
@@ -127,17 +132,28 @@ class SafetyOverlayManager(
                 pillBackground = null
                 showOrUpdateBottomBarInternal()
             } else {
-                stopGlowAnimation()
-                removeViewSafely(bottomBarContainer)
-                bottomBarContainer = null
-                bottomBarBackground = null
-                screenShareBtn = null
-                muteBtn = null
-                barStatusText = null
-                collapseBtn = null
-                showStopPillInternal()
+                hideBottomBarInternal()
             }
         }
+    }
+
+    private fun hideBottomBarInternal() {
+        stopGlowAnimation()
+        removeViewSafely(bottomBarContainer)
+        bottomBarContainer = null
+        bottomBarBackground = null
+        screenShareBtn = null
+        muteBtn = null
+        barStatusText = null
+        collapseBtn = null
+    }
+
+    private fun hidePillInternal() {
+        stopGlowAnimation()
+        removeViewSafely(pillContainer)
+        pillContainer = null
+        pillStatusLabel = null
+        pillBackground = null
     }
 
     fun updatePillState(statusText: String?, isActive: Boolean) {
@@ -150,8 +166,11 @@ class SafetyOverlayManager(
                 } else {
                     stopGlowAnimation()
                 }
+            } else if (isActive) {
+                showStopPillInternal()
+                updatePillStateInternal(statusText, isActive = true)
             } else {
-                updatePillStateInternal(statusText, isActive)
+                hidePillInternal()
             }
         }
     }
@@ -211,11 +230,178 @@ class SafetyOverlayManager(
         highlightView = null
     }
 
+    fun showSearchResultBubble(
+        query: String,
+        answer: String,
+        sources: List<GroundedSource>,
+        onOpenUrl: (String) -> Unit,
+        onOpenFullSearch: () -> Unit,
+    ) {
+        mainHandler.post {
+            dismissSearchBubbleInternal()
+
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(22).toFloat()
+                    setColor(Color.parseColor("#F00C1222"))
+                    setStroke(dp(2), Color.parseColor("#00B4D8"))
+                }
+                elevation = dp(12).toFloat()
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
+
+            // Header: query + dismiss button
+            val header = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val titleView = TextView(context).apply {
+                text = "✦ ${query.take(44)}"
+                setTextColor(Color.parseColor("#80E5FF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                paint.isFakeBoldText = true
+                maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val closeBtn = TextView(context).apply {
+                text = "✕"
+                setTextColor(Color.parseColor("#DCE8FF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setPadding(dp(10), dp(4), dp(6), dp(4))
+                setOnClickListener { dismissSearchBubbleInternal() }
+            }
+            header.addView(titleView)
+            header.addView(closeBtn)
+            card.addView(header)
+
+            // Scrollable synthesized answer
+            val answerView = TextView(context).apply {
+                text = answer
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setLineSpacing(dp(2).toFloat(), 1f)
+                setPadding(0, dp(8), 0, dp(8))
+            }
+            val answerScroll = ScrollView(context).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    height = LinearLayout.LayoutParams.WRAP_CONTENT
+                }
+                addView(answerView)
+            }
+            card.addView(answerScroll)
+
+            // Clickable multi-site source chips
+            if (sources.isNotEmpty()) {
+                val sourcesScroll = HorizontalScrollView(context).apply {
+                    isHorizontalScrollBarEnabled = false
+                    setPadding(0, dp(4), 0, dp(6))
+                }
+                val chipRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                for (source in sources) {
+                    val chip = TextView(context).apply {
+                        text = "↗ ${source.title}"
+                        setTextColor(Color.parseColor("#E3ECFF"))
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                        setPadding(dp(10), dp(6), dp(10), dp(6))
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = dp(16).toFloat()
+                            setColor(Color.parseColor("#1D2944"))
+                            setStroke(dp(1), Color.parseColor("#38507A"))
+                        }
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ).apply {
+                            rightMargin = dp(6)
+                        }
+                        setOnClickListener { onOpenUrl(source.uri) }
+                    }
+                    chipRow.addView(chip)
+                }
+                sourcesScroll.addView(chipRow)
+                card.addView(sourcesScroll)
+            }
+
+            // Footer action: open full results in Chrome
+            val footer = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                setPadding(0, dp(4), 0, 0)
+            }
+            val openChromeBtn = TextView(context).apply {
+                text = "Open in Chrome ↗"
+                setTextColor(Color.parseColor("#00E5FF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                paint.isFakeBoldText = true
+                setPadding(dp(8), dp(4), dp(4), dp(4))
+                setOnClickListener {
+                    onOpenFullSearch()
+                    dismissSearchBubbleInternal()
+                }
+            }
+            footer.addView(openChromeBtn)
+            card.addView(footer)
+
+            // Cap bubble height so it sits cleanly above the bottom bar without covering the whole screen.
+            val screenHeight = context.resources.displayMetrics.heightPixels
+            val maxHeightPx = (screenHeight * 0.42f).toInt().coerceAtLeast(dp(180))
+            val screenWidth = context.resources.displayMetrics.widthPixels
+
+            val params = WindowManager.LayoutParams(
+                (screenWidth - dp(24)).coerceAtLeast(dp(260)),
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                y = dp(92) // Above collapsible bottom bar
+            }
+
+            runCatching {
+                card.post {
+                    if (card.height > maxHeightPx) {
+                        answerScroll.layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            (maxHeightPx - dp(120)).coerceAtLeast(dp(90)),
+                        )
+                        card.requestLayout()
+                    }
+                }
+                windowManager.addView(card, params)
+                searchBubbleView = card
+            }.onFailure { error ->
+                Log.w(TAG, "Could not show search result bubble: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    fun dismissSearchBubble() {
+        mainHandler.post { dismissSearchBubbleInternal() }
+    }
+
+    private fun dismissSearchBubbleInternal() {
+        removeViewSafely(searchBubbleView)
+        searchBubbleView = null
+    }
+
     fun hideAll() {
         killSwitch.removeStopListener(stopListener)
         mainHandler.post {
             stopGlowAnimation()
             dismissHighlightInternal()
+            dismissSearchBubbleInternal()
             activeConfirmDeferred?.complete(false)
             dismissConfirmCardInternal()
             removeViewSafely(pillContainer)
@@ -310,8 +496,13 @@ class SafetyOverlayManager(
                     setColor(Color.parseColor("#D32F2F"))
                 }
                 setOnClickListener {
-                    Log.i(TAG, "Kill switch triggered from bottom bar")
+                    Log.i(TAG, "STOP clicked from bottom bar: stopping task and full voice session")
                     killSwitch.triggerStop()
+                    controlCallbacks?.onStopAll?.invoke()
+                    isBarVisible = false
+                    dismissSearchBubbleInternal()
+                    hideBottomBarInternal()
+                    hidePillInternal()
                 }
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
@@ -511,8 +702,12 @@ class SafetyOverlayManager(
 
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
-                        Log.i(TAG, "Kill switch triggered from STOP overlay")
+                        Log.i(TAG, "STOP clicked from floating pill: stopping task and full voice session")
                         killSwitch.triggerStop()
+                        controlCallbacks?.onStopAll?.invoke()
+                        isBarVisible = false
+                        hideBottomBarInternal()
+                        hidePillInternal()
                     }
                     true
                 }

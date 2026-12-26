@@ -23,6 +23,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
+import com.sarthi.app.gemini.GroundedSource
 import com.sarthi.app.notifications.NexTeraNotificationListenerService
 import com.sarthi.app.safety.ActionResult
 import com.sarthi.app.safety.AgentAction
@@ -36,11 +37,14 @@ import com.sarthi.app.safety.SafetyOverlayManager
 import com.sarthi.app.safety.ScrollDirection
 import com.sarthi.app.safety.SharedPreferencesBlockedPackagesStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlin.coroutines.resume
 
@@ -81,6 +85,8 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
 
     @Volatile
     private var screenOffFlag: Boolean = false
+
+    private val lastScreenEventAtMs = MutableStateFlow(0L)
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -128,6 +134,15 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         // On-demand reads only; never log screen content or typed text.
         val type = event?.eventType ?: return
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+            type == AccessibilityEvent.TYPE_VIEW_SCROLLED
+        ) {
+            val eventPkg = event.packageName?.toString().orEmpty()
+            if (eventPkg != packageName) {
+                lastScreenEventAtMs.value = System.currentTimeMillis()
+            }
+        }
         if (type == AccessibilityEvent.TYPE_VIEW_CLICKED ||
             type == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START
         ) {
@@ -314,6 +329,29 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
 
     override fun resolveContact(query: String): ContactLookupResult =
         ContactLookup.resolve(this, query)
+
+    override fun performWebSearch(query: String): ActionResult {
+        val clean = query.trim()
+        if (clean.isEmpty()) return ActionResult.Error("Search query is empty.")
+        val url = Uri.parse("https://www.google.com/search?q=${Uri.encode(clean)}")
+        val chromeIntent = Intent(Intent.ACTION_VIEW, url).apply {
+            setPackage("com.android.chrome")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            startActivity(chromeIntent)
+            Log.i(TAG, "Opened Google search in Chrome")
+            ActionResult.Success("Opened Google search results in Chrome for \"$clean\"")
+        }.getOrElse {
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                Log.i(TAG, "Opened Google search in default browser")
+                ActionResult.Success("Opened Google search results in browser for \"$clean\"")
+            }.getOrElse { error ->
+                ActionResult.Error("Could not open browser for search: ${error.message ?: error.javaClass.simpleName}")
+            }
+        }
+    }
 
     override fun performCall(number: String, displayName: String?): ActionResult {
         val label = displayName?.takeIf { it.isNotBlank() } ?: number
@@ -915,6 +953,53 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             val service = instance
                 ?: return ActionResult.Error("AccessibilityService is not connected. Enable NexTera in Accessibility settings.")
             return service.captureScreenFrameForLive()
+        }
+
+        fun showSearchResultBubble(
+            query: String,
+            answer: String,
+            sources: List<GroundedSource>,
+        ) {
+            val service = instance ?: return
+            if (!service::overlayManager.isInitialized) return
+            service.overlayManager.showSearchResultBubble(
+                query = query,
+                answer = answer,
+                sources = sources,
+                onOpenUrl = { url ->
+                    if (url.startsWith("https://") || url.startsWith("http://")) {
+                        runCatching {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            service.startActivity(intent)
+                        }
+                    }
+                },
+                onOpenFullSearch = {
+                    service.performWebSearch(query)
+                },
+            )
+        }
+
+        /**
+         * Waits for an accessibility window/content event after an action instead of a fixed blind sleep.
+         */
+        suspend fun awaitScreenSettle(
+            maxWaitMs: Long = 600L,
+            minQuietMs: Long = 110L,
+        ) {
+            val service = instance ?: run {
+                delay(minQuietMs)
+                return
+            }
+            val startMark = service.lastScreenEventAtMs.value
+            val sawEvent = withTimeoutOrNull(maxWaitMs) {
+                service.lastScreenEventAtMs.first { it > startMark }
+                true
+            } ?: false
+            if (sawEvent) {
+                delay(minQuietMs)
+            }
         }
 
         fun updateOverlayPill(statusText: String?, isActive: Boolean) {

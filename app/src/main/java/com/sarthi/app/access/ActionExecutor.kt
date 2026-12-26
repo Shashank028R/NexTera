@@ -43,6 +43,8 @@ interface ActionBackend {
     suspend fun performHighlight(id: Int, label: String?): ActionResult = ActionResult.Error("Highlight not supported.")
     fun performCall(number: String, displayName: String?): ActionResult =
         ActionResult.Error("Calling not supported.")
+    fun performWebSearch(query: String): ActionResult =
+        ActionResult.Error("Web search not supported.")
     suspend fun performTap(id: Int): ActionResult
     suspend fun performLongPress(id: Int): ActionResult
     suspend fun performTypeText(id: Int, text: String): ActionResult
@@ -247,6 +249,7 @@ class ActionExecutor(
             }
 
             is AgentAction.OpenSettings -> backend.launchSettings(action.page)
+            is AgentAction.WebSearch -> backend.performWebSearch(action.query)
             is AgentAction.CallContact -> {
                 val contact = resolvedCall
                     ?: return ActionResult.Error("Could not resolve contact \"${action.target}\".")

@@ -1,8 +1,17 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+}
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) {
+        keystorePropsFile.inputStream().use(::load)
+    }
 }
 
 android {
@@ -18,13 +27,30 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        val storePath = keystoreProps.getProperty("storeFile") ?: System.getenv("NEXTERA_STORE_FILE")
+        val storePass = keystoreProps.getProperty("storePassword") ?: System.getenv("NEXTERA_STORE_PASSWORD")
+        val alias = keystoreProps.getProperty("keyAlias") ?: System.getenv("NEXTERA_KEY_ALIAS")
+        val keyPass = keystoreProps.getProperty("keyPassword") ?: System.getenv("NEXTERA_KEY_PASSWORD")
+        if (!storePath.isNullOrBlank() && !storePass.isNullOrBlank() && !alias.isNullOrBlank() && !keyPass.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(storePath)
+                storePassword = storePass
+                keyAlias = alias
+                keyPassword = keyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 

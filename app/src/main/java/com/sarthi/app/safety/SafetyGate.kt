@@ -43,10 +43,11 @@ class SafetyGate(
             )
         }
 
-        // Screenshot, visual highlight, and notification reads are allowed outside blocked apps (never mutate app state).
+        // Screenshot, visual highlight, notification reads, and read-only web search are allowed outside blocked apps.
         if (action is AgentAction.Screenshot ||
             action is AgentAction.Highlight ||
-            action is AgentAction.ReadNotifications
+            action is AgentAction.ReadNotifications ||
+            action is AgentAction.WebSearch
         ) {
             return SafetyDecision.Allow
         }

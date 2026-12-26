@@ -24,6 +24,7 @@ class ToolDeclarationsTest {
 
         assertEquals(ToolDeclarations.allToolNames, names)
         assertTrue(names.contains("read_notifications"))
+        assertTrue(names.contains("web_search"))
         assertTrue(names.contains("call_contact"))
         assertTrue(names.contains("screenshot"))
         assertTrue(names.contains("highlight"))
@@ -35,6 +36,10 @@ class ToolDeclarationsTest {
     fun parsesValidAndInvalidToolArguments() {
         assertEquals(AgentAction.ReadScreen, ToolDeclarations.parseAction("read_screen", buildJsonObject {}))
         assertEquals(AgentAction.ReadNotifications, ToolDeclarations.parseAction("read_notifications", buildJsonObject {}))
+        assertEquals(
+            AgentAction.WebSearch("weather in Delhi"),
+            ToolDeclarations.parseAction("web_search", buildJsonObject { put("query", "weather in Delhi") }),
+        )
         assertEquals(
             AgentAction.CallContact("Mom"),
             ToolDeclarations.parseAction("call_contact", buildJsonObject { put("target", "Mom") }),

@@ -41,6 +41,8 @@ class LiveProtocolTest {
             .toSet()
         assertEquals(LiveProtocol.liveToolNames, toolNames)
         assertTrue(toolNames.contains("read_notifications"))
+        assertTrue(toolNames.contains("research_web"))
+        assertTrue(toolNames.contains("web_search"))
         assertTrue(toolNames.contains("call_contact"))
         assertTrue(toolNames.contains("screenshot"))
     }
