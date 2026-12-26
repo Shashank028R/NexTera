@@ -2,27 +2,37 @@ package com.sarthi.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.sarthi.app.agent.StepLogKind
+import com.sarthi.app.agent.TaskStatus
+import com.sarthi.app.agent.TaskUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -30,14 +40,35 @@ fun HomeScreen(
     hasSavedKey: Boolean,
     isAccessibilityEnabled: Boolean,
     notificationsGranted: Boolean,
+    taskInput: String,
+    userReplyInput: String,
+    taskState: TaskUiState,
+    onTaskInputChanged: (String) -> Unit,
+    onUserReplyInputChanged: (String) -> Unit,
+    onRunTask: () -> Unit,
+    onStopTask: () -> Unit,
+    onSubmitReply: () -> Unit,
+    onClearLog: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestNotifications: () -> Unit,
 ) {
+    val isActive = taskState.status == TaskStatus.RUNNING || taskState.status == TaskStatus.ASKING_USER
+    val logScrollState = rememberScrollState()
+
+    LaunchedEffect(taskState.logs.size) {
+        logScrollState.animateScrollTo(logScrollState.maxValue)
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("NexTera") },
+                actions = {
+                    TextButton(onClick = onOpenSettings) {
+                        Text("Settings")
+                    }
+                },
             )
         },
     ) { innerPadding ->
@@ -46,109 +77,221 @@ fun HomeScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "NexTera",
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Personal Android voice agent",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Card(
+            // Compact status strip
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (hasSavedKey) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                ),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Gemini API Key",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (hasSavedKey) {
-                            "Saved (encrypted with Android Keystore)"
+                Card(
+                    modifier = Modifier.weight(1f),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (hasSavedKey) {
+                            MaterialTheme.colorScheme.primaryContainer
                         } else {
-                            "Not configured yet"
+                            MaterialTheme.colorScheme.surfaceVariant
                         },
-                        style = MaterialTheme.typography.bodyMedium,
+                    ),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text("API Key", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            if (hasSavedKey) "Saved" else "Not set",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+                Card(
+                    modifier = Modifier.weight(1f),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isAccessibilityEnabled) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                    ),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text("Accessibility", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            if (isAccessibilityEnabled) "ON" else "OFF",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
+            if (!isAccessibilityEnabled || !notificationsGranted) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!isAccessibilityEnabled) {
+                            Text(
+                                "Enable Accessibility so NexTera can read the screen and act.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                "If greyed out: Settings > Apps > NexTera > menu > Allow restricted settings.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Button(
+                                onClick = onOpenAccessibilitySettings,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Open Accessibility Settings")
+                            }
+                        }
+                        if (!notificationsGranted) {
+                            OutlinedButton(
+                                onClick = onRequestNotifications,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Enable STOP Notification")
+                            }
+                        }
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onOpenAccessibilitySettings,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Manage Accessibility Settings")
+                }
+            }
+
+            // Text agent command input
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Task command", style = MaterialTheme.typography.titleSmall)
+                    OutlinedTextField(
+                        value = taskInput,
+                        onValueChange = onTaskInputChanged,
+                        placeholder = { Text("e.g., open YouTube, turn on dark theme") },
+                        enabled = !isActive,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = onRunTask,
+                            enabled = !isActive && hasSavedKey && isAccessibilityEnabled && taskInput.isNotBlank(),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Run")
+                        }
+                        Button(
+                            onClick = onStopTask,
+                            enabled = isActive,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Stop")
+                        }
+                    }
+                    Text(
+                        text = "Model: ${taskState.activeModel} • Step ${taskState.currentStep}/30 • ${taskState.status.name}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isAccessibilityEnabled) {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                ),
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Accessibility Service",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (isAccessibilityEnabled) "ON — Ready to read screen" else "OFF — Tap below to enable",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "If greyed out: Settings > Apps > NexTera > menu > Allow restricted settings.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = onOpenAccessibilitySettings,
-                        modifier = Modifier.fillMaxWidth(),
+            // Agent question card (when ask_user is called)
+            if (taskState.status == TaskStatus.ASKING_USER && taskState.pendingQuestion != null) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            if (isAccessibilityEnabled) {
-                                "Manage Accessibility Settings"
-                            } else {
-                                "Open Accessibility Settings"
-                            },
+                        Text("NexTera asks:", style = MaterialTheme.typography.titleSmall)
+                        Text(taskState.pendingQuestion, style = MaterialTheme.typography.bodyMedium)
+                        OutlinedTextField(
+                            value = userReplyInput,
+                            onValueChange = onUserReplyInputChanged,
+                            placeholder = { Text("Type your answer…") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                    }
-                    if (!notificationsGranted) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = onRequestNotifications,
+                        Button(
+                            onClick = onSubmitReply,
+                            enabled = userReplyInput.isNotBlank(),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Enable STOP Notification")
+                            Text("Reply")
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-            OutlinedButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("API Key Settings")
+            // Live step log
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Live step log", style = MaterialTheme.typography.titleSmall)
+                        if (taskState.logs.isNotEmpty() && !isActive) {
+                            TextButton(onClick = onClearLog) {
+                                Text("Clear")
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    if (taskState.logs.isEmpty()) {
+                        Text(
+                            text = "Enter a command above and tap Run to watch each step live.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 280.dp)
+                                .verticalScroll(logScrollState),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            for (entry in taskState.logs) {
+                                val prefix = if (entry.step > 0) "[${entry.step}] " else ""
+                                val color = when (entry.kind) {
+                                    StepLogKind.ERROR -> MaterialTheme.colorScheme.error
+                                    StepLogKind.SAFETY -> MaterialTheme.colorScheme.tertiary
+                                    StepLogKind.RATE_LIMIT -> MaterialTheme.colorScheme.secondary
+                                    StepLogKind.DONE -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                }
+                                Text(
+                                    text = "$prefix${entry.message}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = color,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

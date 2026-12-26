@@ -3,15 +3,69 @@ package com.sarthi.app.gemini
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 sealed class KeyTestResult {
     data class Success(val message: String, val modelCount: Int) : KeyTestResult()
     data class Failure(val message: String, val httpCode: Int? = null) : KeyTestResult()
+}
+
+data class GeminiToolCall(
+    val id: String? = null,
+    val name: String,
+    val args: JsonObject = JsonObject(emptyMap()),
+)
+
+sealed class GenerateStepResult {
+    /**
+     * [rawModelContent] preserves the exact model JSON turn returned by Gemini
+     * (including any `thoughtSignature`, `thought`, or `functionCall.id` fields).
+     */
+    data class Success(
+        val rawModelContent: JsonObject,
+        val functionCalls: List<GeminiToolCall>,
+        val text: String?,
+    ) : GenerateStepResult()
+
+    data class RateLimited(
+        val message: String,
+        val retryAfterSeconds: Long? = null,
+    ) : GenerateStepResult()
+
+    data class Error(
+        val message: String,
+        val httpCode: Int? = null,
+        val isTimeout: Boolean = false,
+        val isTransient: Boolean = false,
+    ) : GenerateStepResult()
+}
+
+interface GeminiPlannerClient {
+    suspend fun generateNextStep(
+        apiKey: String,
+        model: String,
+        systemInstruction: String,
+        contents: JsonArray,
+        tools: JsonArray,
+    ): GenerateStepResult
 }
 
 @Serializable
@@ -39,7 +93,7 @@ private data class GeminiErrorBody(
 class GeminiRestClient(
     private val baseUrl: String = DEFAULT_BASE_URL,
     private val client: OkHttpClient = defaultOkHttpClient(),
-) {
+) : GeminiPlannerClient {
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
@@ -85,6 +139,174 @@ class GeminiRestClient(
         }
     }
 
+    /**
+     * Calls POST /v1beta/models/{model}:generateContent with function declarations.
+     * Omits deprecated sampling parameters (temperature, top_p, top_k).
+     * Preserves the raw model Content object so thoughtSignature metadata round-trips cleanly.
+     */
+    override suspend fun generateNextStep(
+        apiKey: String,
+        model: String,
+        systemInstruction: String,
+        contents: JsonArray,
+        tools: JsonArray,
+    ): GenerateStepResult = withContext(Dispatchers.IO) {
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isEmpty()) {
+            return@withContext GenerateStepResult.Error("API key is not configured.")
+        }
+
+        val payload = buildGenerateRequest(
+            systemInstruction = systemInstruction,
+            contents = contents,
+            tools = tools,
+            thinkingLevel = preferredThinkingLevel(model),
+        )
+        val firstAttempt = executeGenerateContent(trimmedKey, model, payload)
+
+        // If a custom/older model rejects thinkingConfig, retry once without it.
+        if (firstAttempt is GenerateStepResult.Error &&
+            firstAttempt.httpCode == 400 &&
+            firstAttempt.message.contains("thinking", ignoreCase = true) &&
+            preferredThinkingLevel(model) != null
+        ) {
+            val retryPayload = buildGenerateRequest(
+                systemInstruction = systemInstruction,
+                contents = contents,
+                tools = tools,
+                thinkingLevel = null,
+            )
+            return@withContext executeGenerateContent(trimmedKey, model, retryPayload)
+        }
+
+        firstAttempt
+    }
+
+    private fun buildGenerateRequest(
+        systemInstruction: String,
+        contents: JsonArray,
+        tools: JsonArray,
+        thinkingLevel: String?,
+    ): JsonObject = buildJsonObject {
+        putJsonObject("systemInstruction") {
+            putJsonArray("parts") {
+                add(buildJsonObject { put("text", systemInstruction) })
+            }
+        }
+        put("contents", contents)
+        put("tools", tools)
+        if (thinkingLevel != null) {
+            putJsonObject("generationConfig") {
+                putJsonObject("thinkingConfig") {
+                    put("thinkingLevel", thinkingLevel)
+                }
+            }
+        }
+    }
+
+    private fun executeGenerateContent(
+        apiKey: String,
+        model: String,
+        payload: JsonObject,
+    ): GenerateStepResult {
+        val url = "${baseUrl.trimEnd('/')}/v1beta/models/$model:generateContent"
+        val body = json.encodeToString(payload).toRequestBody(JSON_MEDIA_TYPE)
+        val request = Request.Builder()
+            .url(url)
+            .post(body)
+            .header(API_KEY_HEADER, apiKey)
+            .header("Content-Type", "application/json")
+            .build()
+
+        return try {
+            client.newCall(request).execute().use { response ->
+                val bodyString = response.body?.string().orEmpty()
+                if (response.code == 429) {
+                    val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()
+                    return@use GenerateStepResult.RateLimited(
+                        message = formatHttpError(429, bodyString),
+                        retryAfterSeconds = retryAfter,
+                    )
+                }
+                if (!response.isSuccessful) {
+                    return@use GenerateStepResult.Error(
+                        message = formatHttpError(response.code, bodyString),
+                        httpCode = response.code,
+                        isTransient = response.code == 500 || response.code == 503 || response.code == 504,
+                    )
+                }
+                parseGenerateResponse(bodyString)
+            }
+        } catch (e: java.net.SocketTimeoutException) {
+            GenerateStepResult.Error(
+                message = "Timed out waiting for $model.",
+                isTimeout = true,
+                isTransient = true,
+            )
+        } catch (e: IOException) {
+            val detail = e.message?.takeIf { it.isNotBlank() } ?: "Unable to reach server."
+            GenerateStepResult.Error("Network error: $detail Check your internet connection.")
+        }
+    }
+
+    private fun parseGenerateResponse(bodyString: String): GenerateStepResult {
+        return runCatching {
+            val root = json.parseToJsonElement(bodyString).jsonObject
+            val candidate = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                ?: return GenerateStepResult.Error("Gemini returned no candidates.")
+            val contentObj = candidate["content"]?.jsonObject
+                ?: return GenerateStepResult.Error("Gemini returned an empty response.")
+            val parts = contentObj["parts"]?.jsonArray ?: buildJsonArray {}
+
+            val calls = mutableListOf<GeminiToolCall>()
+            val texts = mutableListOf<String>()
+
+            for (partElement in parts) {
+                val partObj = partElement as? JsonObject ?: continue
+                val fc = partObj["functionCall"]?.jsonObject
+                if (fc != null) {
+                    val name = fc["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (name.isNotEmpty()) {
+                        val id = fc["id"]?.jsonPrimitive?.contentOrNull
+                        val args = fc["args"]?.jsonObject ?: JsonObject(emptyMap())
+                        calls.add(GeminiToolCall(id = id, name = name, args = args))
+                    }
+                } else {
+                    val isThought = partObj["thought"]?.jsonPrimitive?.contentOrNull == "true"
+                    if (!isThought) {
+                        partObj["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let(texts::add)
+                    }
+                }
+            }
+
+            // Ensure role is explicitly "model" when replayed in multi-turn contents.
+            val normalizedContent = if (contentObj.containsKey("role")) {
+                contentObj
+            } else {
+                buildJsonObject {
+                    put("role", "model")
+                    contentObj.forEach { (k, v) -> put(k, v) }
+                }
+            }
+
+            GenerateStepResult.Success(
+                rawModelContent = normalizedContent,
+                functionCalls = calls,
+                text = texts.joinToString("\n").takeIf { it.isNotBlank() },
+            )
+        }.getOrElse { error ->
+            GenerateStepResult.Error("Failed to parse Gemini response: ${error.message ?: error.javaClass.simpleName}")
+        }
+    }
+
+    private fun preferredThinkingLevel(model: String): String? = when {
+        model.startsWith("gemini-3.5-flash-lite") -> "minimal"
+        model.startsWith("gemini-3.6-flash") -> "minimal"
+        model.startsWith("gemini-3.8") -> "low"
+        model.startsWith("gemini-4") -> "low"
+        else -> null
+    }
+
     private fun formatHttpError(code: Int, bodyString: String): String {
         val apiError = runCatching {
             json.decodeFromString<GeminiErrorEnvelope>(bodyString).error
@@ -97,7 +319,7 @@ class GeminiRestClient(
                 if (status.equals("INVALID_ARGUMENT", ignoreCase = true) ||
                     detail.contains("API key", ignoreCase = true)
                 ) {
-                    "Invalid API key (HTTP 400). ${detail.ifEmpty { "Check the key copied from Google AI Studio." }}"
+                    "Invalid API key or request (HTTP 400). ${detail.ifEmpty { "Check the key copied from Google AI Studio." }}"
                 } else {
                     "Bad request (HTTP 400). ${detail.ifEmpty { "Check your API key and try again." }}"
                 }
@@ -111,18 +333,22 @@ class GeminiRestClient(
                 }"
             }
 
-            429 -> "Rate limit or quota exceeded (HTTP 429). Wait a moment and try again."
+            429 -> "Rate limit or quota exceeded (HTTP 429). ${detail.ifEmpty { "Wait a moment and try again." }}"
             else -> "Gemini API returned HTTP $code.${if (detail.isNotEmpty()) " $detail" else ""}"
         }
     }
 
     companion object {
         const val DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com"
+        const val DEFAULT_PLANNER_MODEL = "gemini-3.8-flash"
+        const val FALLBACK_PLANNER_MODEL = "gemini-3.5-flash-lite"
         const val API_KEY_HEADER = "x-goog-api-key"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
             .build()
     }
 }

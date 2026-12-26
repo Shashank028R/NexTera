@@ -41,6 +41,9 @@ fun SettingsScreen(
     onSaveKey: () -> Unit,
     onTestKey: () -> Unit,
     onClearKey: () -> Unit,
+    onPlannerModelChanged: (String) -> Unit,
+    onFallbackModelChanged: (String) -> Unit,
+    onSaveModels: () -> Unit,
     onBack: () -> Unit,
 ) {
     var showKeyText by remember { mutableStateOf(false) }
@@ -209,6 +212,54 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Planner models", style = MaterialTheme.typography.titleSmall)
+                    OutlinedTextField(
+                        value = uiState.plannerModel,
+                        onValueChange = onPlannerModelChanged,
+                        label = { Text("Primary planner model") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = uiState.fallbackModel,
+                        onValueChange = onFallbackModelChanged,
+                        label = { Text("Fallback model (429 / timeout)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { onPlannerModelChanged("gemini-3.8-flash") },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("3.8 Flash")
+                        }
+                        OutlinedButton(
+                            onClick = { onPlannerModelChanged("gemini-3.5-flash-lite") },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("3.5 Lite")
+                        }
+                    }
+                    Button(
+                        onClick = onSaveModels,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Save model settings")
+                    }
+                }
+            }
         }
     }
 }

@@ -35,9 +35,23 @@ import com.sarthi.app.ui.SettingsScreen
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels {
+        val modelPrefs = applicationContext.getSharedPreferences("nextera_model_prefs", MODE_PRIVATE)
         MainViewModel.Factory(
             apiKeyStore = EncryptedApiKeyStore.create(applicationContext),
             geminiRestClient = GeminiRestClient(),
+            loadModelConfig = {
+                val primary = modelPrefs.getString("planner_model", GeminiRestClient.DEFAULT_PLANNER_MODEL)
+                    ?: GeminiRestClient.DEFAULT_PLANNER_MODEL
+                val fallback = modelPrefs.getString("fallback_model", GeminiRestClient.FALLBACK_PLANNER_MODEL)
+                    ?: GeminiRestClient.FALLBACK_PLANNER_MODEL
+                primary to fallback
+            },
+            saveModelConfig = { primary, fallback ->
+                modelPrefs.edit()
+                    .putString("planner_model", primary)
+                    .putString("fallback_model", fallback)
+                    .apply()
+            },
             logEvent = { message -> Log.i(TAG, message) },
         )
     }
@@ -95,6 +109,15 @@ class MainActivity : ComponentActivity() {
                         hasSavedKey = uiState.hasSavedKey,
                         isAccessibilityEnabled = serviceConnected || enabledInSettings,
                         notificationsGranted = notificationsGranted,
+                        taskInput = uiState.taskInput,
+                        userReplyInput = uiState.userReplyInput,
+                        taskState = uiState.taskState,
+                        onTaskInputChanged = viewModel::onTaskInputChanged,
+                        onUserReplyInputChanged = viewModel::onUserReplyInputChanged,
+                        onRunTask = viewModel::runTask,
+                        onStopTask = viewModel::stopTask,
+                        onSubmitReply = viewModel::submitUserReply,
+                        onClearLog = viewModel::clearTaskLog,
                         onOpenSettings = viewModel::openSettings,
                         onOpenAccessibilitySettings = {
                             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -110,6 +133,9 @@ class MainActivity : ComponentActivity() {
                         onSaveKey = viewModel::saveApiKey,
                         onTestKey = viewModel::testApiKey,
                         onClearKey = viewModel::clearApiKey,
+                        onPlannerModelChanged = viewModel::onPlannerModelChanged,
+                        onFallbackModelChanged = viewModel::onFallbackModelChanged,
+                        onSaveModels = viewModel::saveModels,
                         onBack = viewModel::navigateHome,
                     )
                 }

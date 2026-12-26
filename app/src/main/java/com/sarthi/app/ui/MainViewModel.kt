@@ -3,9 +3,16 @@ package com.sarthi.app.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.sarthi.app.access.SarthiAccessibilityService
+import com.sarthi.app.agent.TaskRunner
+import com.sarthi.app.agent.TaskStatus
+import com.sarthi.app.agent.TaskUiState
 import com.sarthi.app.data.ApiKeyStore
 import com.sarthi.app.gemini.GeminiRestClient
 import com.sarthi.app.gemini.KeyTestResult
+import com.sarthi.app.safety.KillSwitchController
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,18 +36,37 @@ data class MainUiState(
     val apiKeyInput: String = "",
     val isTesting: Boolean = false,
     val statusBanner: KeyStatusBanner? = null,
+    val taskInput: String = "",
+    val userReplyInput: String = "",
+    val plannerModel: String = GeminiRestClient.DEFAULT_PLANNER_MODEL,
+    val fallbackModel: String = GeminiRestClient.FALLBACK_PLANNER_MODEL,
+    val taskState: TaskUiState = TaskUiState(),
 )
 
 class MainViewModel(
     private val apiKeyStore: ApiKeyStore,
     private val geminiRestClient: GeminiRestClient,
+    private val loadModelConfig: () -> Pair<String, String> = {
+        GeminiRestClient.DEFAULT_PLANNER_MODEL to GeminiRestClient.FALLBACK_PLANNER_MODEL
+    },
+    private val saveModelConfig: (String, String) -> Unit = { _, _ -> },
     private val logEvent: (String) -> Unit = {},
 ) : ViewModel() {
 
+    private val initialModels = loadModelConfig()
     private val _uiState = MutableStateFlow(
-        MainUiState(hasSavedKey = apiKeyStore.hasKey()),
+        MainUiState(
+            hasSavedKey = apiKeyStore.hasKey(),
+            plannerModel = initialModels.first,
+            fallbackModel = initialModels.second,
+            taskState = TaskUiState(activeModel = initialModels.first),
+        ),
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    private val fallbackKillSwitch = KillSwitchController()
+    private var activeTaskJob: Job? = null
+    private var pendingUserReply: CompletableDeferred<String?>? = null
 
     fun openSettings() {
         _uiState.update { it.copy(currentScreen = SarthiScreen.SETTINGS) }
@@ -52,6 +78,125 @@ class MainViewModel(
 
     fun onApiKeyInputChanged(value: String) {
         _uiState.update { it.copy(apiKeyInput = value) }
+    }
+
+    fun onTaskInputChanged(value: String) {
+        _uiState.update { it.copy(taskInput = value) }
+    }
+
+    fun onPlannerModelChanged(value: String) {
+        _uiState.update { it.copy(plannerModel = value) }
+    }
+
+    fun onFallbackModelChanged(value: String) {
+        _uiState.update { it.copy(fallbackModel = value) }
+    }
+
+    fun saveModels() {
+        val primary = _uiState.value.plannerModel.trim().ifEmpty { GeminiRestClient.DEFAULT_PLANNER_MODEL }
+        val fallback = _uiState.value.fallbackModel.trim().ifEmpty { GeminiRestClient.FALLBACK_PLANNER_MODEL }
+        saveModelConfig(primary, fallback)
+        logEvent("Models updated: primary=$primary fallback=$fallback")
+        _uiState.update {
+            it.copy(
+                plannerModel = primary,
+                fallbackModel = fallback,
+                taskState = if (it.taskState.status == TaskStatus.IDLE) {
+                    it.taskState.copy(activeModel = primary)
+                } else {
+                    it.taskState
+                },
+                statusBanner = KeyStatusBanner.Info("Model settings saved ($primary / fallback $fallback)."),
+            )
+        }
+    }
+
+    fun onUserReplyInputChanged(value: String) {
+        _uiState.update { it.copy(userReplyInput = value) }
+    }
+
+    fun clearTaskLog() {
+        if (_uiState.value.taskState.status == TaskStatus.RUNNING ||
+            _uiState.value.taskState.status == TaskStatus.ASKING_USER
+        ) {
+            return
+        }
+        _uiState.update { it.copy(taskState = TaskUiState(), userReplyInput = "") }
+    }
+
+    fun runTask() {
+        if (_uiState.value.taskState.status == TaskStatus.RUNNING ||
+            _uiState.value.taskState.status == TaskStatus.ASKING_USER
+        ) {
+            return
+        }
+
+        val goal = _uiState.value.taskInput.trim()
+        if (goal.isEmpty()) {
+            _uiState.update {
+                it.copy(taskState = TaskUiState(status = TaskStatus.ERROR, summary = "Enter a task first."))
+            }
+            return
+        }
+
+        val apiKey = apiKeyStore.loadKey().orEmpty()
+        if (apiKey.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    taskState = TaskUiState(
+                        status = TaskStatus.ERROR,
+                        summary = "API key is missing. Add it in API Key Settings.",
+                    ),
+                )
+            }
+            return
+        }
+
+        val primary = _uiState.value.plannerModel.trim().ifEmpty { GeminiRestClient.DEFAULT_PLANNER_MODEL }
+        val fallback = _uiState.value.fallbackModel.trim().ifEmpty { GeminiRestClient.FALLBACK_PLANNER_MODEL }
+        val killSwitch = SarthiAccessibilityService.getKillSwitchController() ?: fallbackKillSwitch
+        val runner = TaskRunner(
+            geminiClient = geminiRestClient,
+            executeAction = { action -> SarthiAccessibilityService.executeAction(action) },
+            killSwitch = killSwitch,
+            primaryModel = primary,
+            fallbackModel = fallback,
+            askUserHandler = {
+                val deferred = CompletableDeferred<String?>()
+                pendingUserReply = deferred
+                try {
+                    deferred.await()
+                } finally {
+                    if (pendingUserReply === deferred) pendingUserReply = null
+                }
+            },
+            logEvent = logEvent,
+            onStateUpdate = { newState ->
+                _uiState.update { it.copy(taskState = newState) }
+            },
+        )
+
+        activeTaskJob?.cancel()
+        activeTaskJob = viewModelScope.launch {
+            killSwitch.registerJob(coroutineContext[Job]!!)
+            runner.runTask(apiKey = apiKey, goal = goal)
+        }
+    }
+
+    fun stopTask() {
+        pendingUserReply?.complete(null)
+        pendingUserReply = null
+        SarthiAccessibilityService.triggerKillSwitch()
+        fallbackKillSwitch.triggerStop()
+        activeTaskJob?.cancel()
+        activeTaskJob = null
+    }
+
+    fun submitUserReply() {
+        val reply = _uiState.value.userReplyInput.trim()
+        if (reply.isEmpty()) return
+        _uiState.update { it.copy(userReplyInput = "") }
+        pendingUserReply?.complete(reply)
     }
 
     fun saveApiKey() {
@@ -156,11 +301,19 @@ class MainViewModel(
     class Factory(
         private val apiKeyStore: ApiKeyStore,
         private val geminiRestClient: GeminiRestClient,
+        private val loadModelConfig: () -> Pair<String, String>,
+        private val saveModelConfig: (String, String) -> Unit,
         private val logEvent: (String) -> Unit,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MainViewModel(apiKeyStore, geminiRestClient, logEvent) as T
+            return MainViewModel(
+                apiKeyStore = apiKeyStore,
+                geminiRestClient = geminiRestClient,
+                loadModelConfig = loadModelConfig,
+                saveModelConfig = saveModelConfig,
+                logEvent = logEvent,
+            ) as T
         }
     }
 }

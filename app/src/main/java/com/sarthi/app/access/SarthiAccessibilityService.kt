@@ -610,6 +610,8 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             instance?.killSwitch?.triggerStop()
         }
 
+        fun getKillSwitchController(): KillSwitchController? = instance?.killSwitch
+
         fun refreshOverlayNotification() {
             instance?.let { service ->
                 if (service::overlayManager.isInitialized) {
