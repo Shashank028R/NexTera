@@ -88,12 +88,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private var pendingShortcutVoiceStart by mutableStateOf(false)
+    private var openKeyboardRequest by mutableStateOf(0)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (isVoiceStartIntent(intent)) {
             pendingShortcutVoiceStart = true
+        }
+        if (intent.action == ACTION_OPEN_KEYBOARD) {
+            openKeyboardRequest++
         }
     }
 
@@ -103,6 +107,9 @@ class MainActivity : ComponentActivity() {
         RequestCounter.init(applicationContext)
         if (isVoiceStartIntent(intent)) {
             pendingShortcutVoiceStart = true
+        }
+        if (intent?.action == ACTION_OPEN_KEYBOARD) {
+            openKeyboardRequest++
         }
         Log.i(TAG, "MainActivity started")
 
@@ -219,6 +226,8 @@ class MainActivity : ComponentActivity() {
                     voiceState.isScreenSharing,
                     voiceState.isMuted,
                     voiceState.isSpeaking,
+                    voiceState.lastModelTranscript,
+                    voiceState.lastUserTranscript,
                     uiState.taskState.status,
                     uiState.taskState.currentStep,
                 ) {
@@ -230,12 +239,18 @@ class MainActivity : ComponentActivity() {
                         voiceState.isRunning -> "Live"
                         else -> null
                     }
+                    val caption = voiceState.lastModelTranscript.takeIf { it.isNotBlank() }
+                        ?: voiceState.lastUserTranscript.takeIf { it.isNotBlank() }
+                    val animating = voiceState.isRunning &&
+                        (voiceState.isSpeaking || taskActive || voiceState.isScreenSharing || !voiceState.isMuted)
                     if (voiceState.isRunning) {
                         SarthiAccessibilityService.updateVoiceBottomBar(
                             visible = true,
                             isScreenSharing = voiceState.isScreenSharing,
                             isMuted = voiceState.isMuted,
                             statusText = statusText,
+                            captionText = caption,
+                            isAnimating = animating,
                         )
                     } else {
                         SarthiAccessibilityService.updateVoiceBottomBar(
@@ -269,6 +284,7 @@ class MainActivity : ComponentActivity() {
                                 onEndVoice = { VoiceForegroundService.stop(this) },
                                 onOpenSettings = viewModel::openSettings,
                                 onOpenHistory = viewModel::openHistory,
+                                initialShowKeyboard = openKeyboardRequest > 0,
                             )
                         } else {
                             HomeScreen(
@@ -356,5 +372,6 @@ class MainActivity : ComponentActivity() {
         const val TAG = "Sarthi"
         const val ACTION_START_VOICE = "com.sarthi.app.START_VOICE_FROM_TILE"
         const val SHORTCUT_START_VOICE = "com.sarthi.app.SHORTCUT_START_VOICE"
+        const val ACTION_OPEN_KEYBOARD = "com.sarthi.app.ACTION_OPEN_KEYBOARD"
     }
 }

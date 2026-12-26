@@ -1,9 +1,11 @@
 package com.sarthi.app.voice
 
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.util.Log
+import com.sarthi.app.MainActivity
 import com.sarthi.app.access.SarthiAccessibilityService
 import com.sarthi.app.agent.AndroidInterruptChecker
 import com.sarthi.app.agent.FileTaskStateStore
@@ -251,6 +253,13 @@ object VoiceSessionManager {
             OverlayControlCallbacks(
                 onToggleScreenShare = { toggleScreenShare() },
                 onToggleMute = { toggleMute() },
+                onOpenKeyboard = {
+                    val intent = Intent(appCtx, MainActivity::class.java).apply {
+                        action = MainActivity.ACTION_OPEN_KEYBOARD
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                    runCatching { appCtx.startActivity(intent) }
+                },
                 onStopAll = {
                     activeTaskJob?.cancel()
                     activeTaskJob = null
@@ -366,18 +375,25 @@ object VoiceSessionManager {
 
     private fun syncBottomBar() {
         val state = _uiState.value
+        val taskRunning = activeTaskJob?.isActive == true
         val statusText = when {
-            activeTaskJob?.isActive == true -> "Step ${lastTaskState.currentStep}"
+            taskRunning -> "Step ${lastTaskState.currentStep}"
             state.isSpeaking -> "Speaking"
             state.isScreenSharing -> "Sharing"
-            state.isRunning -> "Live"
+            state.isMuted -> "Muted"
+            state.isRunning -> "Listening"
             else -> null
         }
+        val caption = state.lastModelTranscript.takeIf { it.isNotBlank() }
+            ?: state.lastUserTranscript.takeIf { it.isNotBlank() }
+        val animating = state.isRunning && (state.isSpeaking || taskRunning || state.isScreenSharing || !state.isMuted)
         SarthiAccessibilityService.updateVoiceBottomBar(
             visible = state.isRunning,
             isScreenSharing = state.isScreenSharing,
             isMuted = state.isMuted,
             statusText = statusText,
+            captionText = caption,
+            isAnimating = animating,
         )
     }
 

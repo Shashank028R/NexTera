@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
@@ -156,6 +157,13 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
 
     override fun onInterrupt() {
         Log.i(TAG, "AccessibilityService interrupted")
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::overlayManager.isInitialized) {
+            overlayManager.onScreenConfigChanged()
+        }
     }
 
     override fun onDestroy() {
@@ -531,6 +539,12 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             ?: return ActionResult.Error("Target id $id not found.")
         if (!ref.node.refresh()) {
             return ActionResult.Error("Target id $id no longer exists on screen.")
+        }
+
+        val targetBounds = Rect()
+        ref.node.getBoundsInScreen(targetBounds)
+        if (::overlayManager.isInitialized && targetBounds.width() > 0 && targetBounds.height() > 0) {
+            overlayManager.avoidBounds(targetBounds)
         }
 
         // Try ACTION_CLICK on target or clickable parent first.
@@ -960,6 +974,8 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             isScreenSharing: Boolean,
             isMuted: Boolean,
             statusText: String?,
+            captionText: String? = null,
+            isAnimating: Boolean = visible && (!isMuted || isScreenSharing),
         ) {
             instance?.let { service ->
                 if (service::overlayManager.isInitialized) {
@@ -968,6 +984,8 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
                         isScreenSharing = isScreenSharing,
                         isMuted = isMuted,
                         statusText = statusText,
+                        captionText = captionText,
+                        isAnimating = isAnimating,
                     )
                 }
             }

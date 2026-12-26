@@ -75,9 +75,10 @@ fun LiveVoiceScreen(
     onEndVoice: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenHistory: () -> Unit,
+    initialShowKeyboard: Boolean = false,
 ) {
     val visualState = resolveVisualState(voiceState, taskState)
-    var showKeyboardInput by remember { mutableStateOf(false) }
+    var showKeyboardInput by remember(initialShowKeyboard) { mutableStateOf(initialShowKeyboard) }
     val captionScroll = rememberScrollState()
 
     val (glowPrimaryTarget, glowSecondaryTarget) = when (visualState) {

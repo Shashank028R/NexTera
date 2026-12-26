@@ -21,6 +21,8 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -39,6 +41,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 data class OverlayControlCallbacks(
     val onToggleScreenShare: () -> Unit,
     val onToggleMute: () -> Unit,
+    val onOpenKeyboard: () -> Unit = {},
     val onStopAll: () -> Unit = {},
 )
 
@@ -63,18 +66,30 @@ class SafetyOverlayManager(
     private var pillBackground: GradientDrawable? = null
     private var pillParams: WindowManager.LayoutParams? = null
     private var glowAnimator: ValueAnimator? = null
+    private var pulseAnimator: ValueAnimator? = null
+    private var snapAnimator: ValueAnimator? = null
 
     private var bottomBarContainer: LinearLayout? = null
     private var bottomBarBackground: GradientDrawable? = null
     private var screenShareBtn: TextView? = null
     private var muteBtn: TextView? = null
     private var barStatusText: TextView? = null
+    private var barCaptionText: TextView? = null
     private var collapseBtn: TextView? = null
+    private var collapsedBubble: LinearLayout? = null
+    private var collapsedBubbleBg: GradientDrawable? = null
+    private var collapsedBubbleDot: View? = null
+    private var collapsedBubbleParams: WindowManager.LayoutParams? = null
+    private var dismissTargetView: TextView? = null
+    private var lastBubbleX: Int = -1
+    private var lastBubbleY: Int = -1
     private var isBarCollapsed: Boolean = false
     private var isBarVisible: Boolean = false
     private var lastScreenSharing: Boolean = false
     private var lastMuted: Boolean = false
     private var lastStatus: String? = null
+    private var lastCaption: String? = null
+    private var lastAnimating: Boolean = false
     private var controlCallbacks: OverlayControlCallbacks? = null
 
     private var confirmCardView: View? = null
@@ -119,33 +134,107 @@ class SafetyOverlayManager(
         isScreenSharing: Boolean,
         isMuted: Boolean,
         statusText: String?,
+        captionText: String? = lastCaption,
+        isAnimating: Boolean = visible && (!isMuted || isScreenSharing),
     ) {
         mainHandler.post {
             isBarVisible = visible
             lastScreenSharing = isScreenSharing
             lastMuted = isMuted
             lastStatus = statusText
+            lastCaption = captionText?.trim()?.takeIf { it.isNotEmpty() }?.take(110)
+            lastAnimating = isAnimating
             if (visible) {
                 removeViewSafely(pillContainer)
                 pillContainer = null
                 pillStatusLabel = null
                 pillBackground = null
-                showOrUpdateBottomBarInternal()
+                if (isBarCollapsed) {
+                    hideExpandedPanelOnly()
+                    showOrUpdateCollapsedBubbleInternal()
+                } else {
+                    hideCollapsedBubbleInternal()
+                    showOrUpdateBottomBarInternal()
+                }
             } else {
+                isBarCollapsed = false
                 hideBottomBarInternal()
             }
         }
     }
 
-    private fun hideBottomBarInternal() {
-        stopGlowAnimation()
+    /**
+     * Re-clamps & re-snaps the floating bubble after rotation / screen size change.
+     */
+    fun onScreenConfigChanged() {
+        mainHandler.post {
+            val bubble = collapsedBubble ?: return@post
+            val params = collapsedBubbleParams ?: return@post
+            val dm = context.resources.displayMetrics
+            val size = dp(BUBBLE_SIZE_DP)
+            params.x = FloatingBubbleGeometry.snapToHorizontalEdge(params.x, size, dm.widthPixels, dp(8))
+            params.y = params.y.coerceIn(dp(48), (dm.heightPixels - size - dp(80)).coerceAtLeast(dp(48)))
+            lastBubbleX = params.x
+            lastBubbleY = params.y
+            runCatching { windowManager.updateViewLayout(bubble, params) }
+        }
+    }
+
+    /**
+     * Slides the collapsed bubble out of the way before an automated tap/type target executes.
+     */
+    fun avoidBounds(target: Rect) {
+        mainHandler.post {
+            val bubble = collapsedBubble ?: return@post
+            val params = collapsedBubbleParams ?: return@post
+            val dm = context.resources.displayMetrics
+            val size = dp(BUBBLE_SIZE_DP)
+            val newY = FloatingBubbleGeometry.chooseNonOverlappingY(
+                currentX = params.x,
+                currentY = params.y,
+                bubbleWidth = size,
+                bubbleHeight = size,
+                targetLeft = target.left,
+                targetTop = target.top,
+                targetRight = target.right,
+                targetBottom = target.bottom,
+                minTopPx = dp(48),
+                maxBottomPx = dm.heightPixels - dp(80),
+                clearancePx = dp(16),
+            ) ?: return@post
+            params.y = newY
+            lastBubbleY = newY
+            runCatching { windowManager.updateViewLayout(bubble, params) }
+        }
+    }
+
+    private fun hideExpandedPanelOnly() {
         removeViewSafely(bottomBarContainer)
         bottomBarContainer = null
         bottomBarBackground = null
         screenShareBtn = null
         muteBtn = null
         barStatusText = null
+        barCaptionText = null
         collapseBtn = null
+    }
+
+    private fun hideCollapsedBubbleInternal() {
+        stopPulseAnimation()
+        snapAnimator?.cancel()
+        snapAnimator = null
+        removeViewSafely(collapsedBubble)
+        collapsedBubble = null
+        collapsedBubbleBg = null
+        collapsedBubbleDot = null
+        collapsedBubbleParams = null
+        hideDismissTargetInternal()
+    }
+
+    private fun hideBottomBarInternal() {
+        stopGlowAnimation()
+        hideExpandedPanelOnly()
+        hideCollapsedBubbleInternal()
     }
 
     private fun hidePillInternal() {
@@ -448,15 +537,279 @@ class SafetyOverlayManager(
     }
 
     @SuppressLint("ClickableViewAccessibility")
+    private fun showOrUpdateCollapsedBubbleInternal() {
+        val dm = context.resources.displayMetrics
+        val size = dp(BUBBLE_SIZE_DP)
+        if (collapsedBubble == null) {
+            val bg = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#EB0B1222"))
+                setStroke(dp(2), if (lastMuted) Color.parseColor("#8A3A3A") else Color.parseColor("#00B4D8"))
+            }
+            collapsedBubbleBg = bg
+
+            val orbLabel = TextView(context).apply {
+                text = "✦"
+                setTextColor(Color.parseColor("#80E5FF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                gravity = Gravity.CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val micDot = View(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(if (lastMuted) Color.parseColor("#EF5350") else Color.parseColor("#00E5A0"))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(9), dp(9))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            collapsedBubbleDot = micDot
+
+            val container = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = bg
+                elevation = dp(10).toFloat()
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                addView(orbLabel)
+                addView(micDot)
+            }
+
+            val startX = if (lastBubbleX >= 0) lastBubbleX else (dm.widthPixels - size - dp(8)).coerceAtLeast(dp(8))
+            val startY = if (lastBubbleY >= 0) lastBubbleY else (dm.heightPixels * 0.62f).toInt()
+            val params = WindowManager.LayoutParams(
+                size,
+                size,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = startX
+                y = startY
+            }
+            collapsedBubbleParams = params
+
+            var downX = 0f
+            var downY = 0f
+            var startParamX = 0
+            var startParamY = 0
+            var moved = false
+
+            container.setOnTouchListener { _, event ->
+                val curDm = context.resources.displayMetrics
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = event.rawX
+                        downY = event.rawY
+                        startParamX = params.x
+                        startParamY = params.y
+                        moved = false
+                        true
+                    }
+
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = event.rawX - downX
+                        val dy = event.rawY - downY
+                        if (!moved && (kotlin.math.abs(dx) > dp(6) || kotlin.math.abs(dy) > dp(6))) {
+                            moved = true
+                            showDismissTargetInternal()
+                        }
+                        if (moved) {
+                            params.x = (startParamX + dx.toInt()).coerceIn(0, (curDm.widthPixels - size).coerceAtLeast(0))
+                            params.y = (startParamY + dy.toInt()).coerceIn(dp(36), (curDm.heightPixels - size - dp(24)).coerceAtLeast(dp(36)))
+                            runCatching { windowManager.updateViewLayout(container, params) }
+                            val inZone = FloatingBubbleGeometry.isInDismissZone(
+                                params.x + size / 2,
+                                params.y + size / 2,
+                                curDm.widthPixels,
+                                curDm.heightPixels,
+                                dp(DISMISS_BOTTOM_OFFSET_DP),
+                                dp(DISMISS_RADIUS_DP),
+                            )
+                            dismissTargetView?.background = GradientDrawable().apply {
+                                shape = GradientDrawable.OVAL
+                                setColor(Color.parseColor(if (inZone) "#E53935" else "#CC1C2333"))
+                                setStroke(dp(2), Color.parseColor(if (inZone) "#FFFFFF" else "#EF5350"))
+                            }
+                        }
+                        true
+                    }
+
+                    MotionEvent.ACTION_UP -> {
+                        if (moved) {
+                            val inZone = FloatingBubbleGeometry.isInDismissZone(
+                                params.x + size / 2,
+                                params.y + size / 2,
+                                curDm.widthPixels,
+                                curDm.heightPixels,
+                                dp(DISMISS_BOTTOM_OFFSET_DP),
+                                dp(DISMISS_RADIUS_DP),
+                            )
+                            hideDismissTargetInternal()
+                            if (inZone) {
+                                Log.i(TAG, "Floating bubble dragged to dismiss target: stopping voice session")
+                                killSwitch.triggerStop()
+                                controlCallbacks?.onStopAll?.invoke()
+                                isBarVisible = false
+                                isBarCollapsed = false
+                                dismissSearchBubbleInternal()
+                                hideBottomBarInternal()
+                                hidePillInternal()
+                            } else {
+                                val targetX = FloatingBubbleGeometry.snapToHorizontalEdge(params.x, size, curDm.widthPixels, dp(8))
+                                lastBubbleX = targetX
+                                lastBubbleY = params.y
+                                animateBubbleSnapX(container, params, targetX)
+                            }
+                        } else {
+                            // Tap expands full bottom panel.
+                            isBarCollapsed = false
+                            hideCollapsedBubbleInternal()
+                            showOrUpdateBottomBarInternal()
+                        }
+                        true
+                    }
+
+                    else -> false
+                }
+            }
+
+            runCatching {
+                container.scaleX = 0.72f
+                container.scaleY = 0.72f
+                container.alpha = 0f
+                windowManager.addView(container, params)
+                collapsedBubble = container
+                container.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(200L)
+                    .setInterpolator(OvershootInterpolator(1.2f))
+                    .start()
+            }.onFailure { error ->
+                Log.w(TAG, "Could not add floating bubble: ${error.javaClass.simpleName}")
+            }
+        }
+
+        collapsedBubbleDot?.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(
+                when {
+                    lastMuted -> Color.parseColor("#EF5350")
+                    lastScreenSharing -> Color.parseColor("#00E5FF")
+                    else -> Color.parseColor("#00E5A0")
+                },
+            )
+        }
+        val bg = collapsedBubbleBg
+        if (bg != null) {
+            if (lastAnimating) {
+                startGlowAnimation(bg)
+                startPulseAnimation()
+            } else {
+                stopGlowAnimation()
+                stopPulseAnimation()
+                bg.setStroke(dp(2), if (lastMuted) Color.parseColor("#8A3A3A") else Color.parseColor("#38507A"))
+            }
+        }
+    }
+
+    private fun showDismissTargetInternal() {
+        if (dismissTargetView != null) return
+        val size = dp(58)
+        val view = TextView(context).apply {
+            text = "✕"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#CC1C2333"))
+                setStroke(dp(2), Color.parseColor("#EF5350"))
+            }
+            elevation = dp(12).toFloat()
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val params = WindowManager.LayoutParams(
+            size,
+            size,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(DISMISS_BOTTOM_OFFSET_DP - 29)
+        }
+        runCatching {
+            view.scaleX = 0.6f
+            view.scaleY = 0.6f
+            view.alpha = 0f
+            windowManager.addView(view, params)
+            dismissTargetView = view
+            view.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .alpha(1f)
+                .setDuration(160L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
+    }
+
+    private fun hideDismissTargetInternal() {
+        removeViewSafely(dismissTargetView)
+        dismissTargetView = null
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
     private fun showOrUpdateBottomBarInternal() {
         if (bottomBarContainer == null) {
             val bg = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(28).toFloat()
-                setColor(Color.parseColor("#E60B1020"))
+                cornerRadius = dp(26).toFloat()
+                setColor(Color.parseColor("#EE0B1020"))
                 setStroke(dp(2), Color.parseColor("#00B4D8"))
             }
             bottomBarBackground = bg
+
+            val status = TextView(context).apply {
+                setTextColor(Color.parseColor("#80E5FF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                paint.isFakeBoldText = true
+                maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            barStatusText = status
+
+            val collapse = makeBarButton("▾") {
+                isBarCollapsed = true
+                hideExpandedPanelOnly()
+                showOrUpdateCollapsedBubbleInternal()
+            }
+            collapseBtn = collapse
+
+            val topRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(status)
+                addView(collapse)
+            }
+
+            val caption = TextView(context).apply {
+                setTextColor(Color.parseColor("#E3ECFF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                maxLines = 2
+                setPadding(0, dp(4), 0, dp(6))
+                visibility = View.GONE
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            barCaptionText = caption
 
             val screenBtn = makeBarButton("📺 Share") {
                 controlCallbacks?.onToggleScreenShare?.invoke()
@@ -468,20 +821,20 @@ class SafetyOverlayManager(
             }
             muteBtn = micBtn
 
-            val status = TextView(context).apply {
-                setTextColor(Color.parseColor("#DCE8FF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                setPadding(dp(8), 0, dp(8), 0)
-                maxLines = 1
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            val keyboardBtn = makeBarButton("⌨") {
+                controlCallbacks?.onOpenKeyboard?.invoke()
             }
-            barStatusText = status
 
-            val collapse = makeBarButton("▾") {
-                isBarCollapsed = !isBarCollapsed
-                applyCollapseState()
+            val endBtn = makeBarButton("End") {
+                Log.i(TAG, "End clicked from bottom panel")
+                killSwitch.triggerStop()
+                controlCallbacks?.onStopAll?.invoke()
+                isBarVisible = false
+                isBarCollapsed = false
+                dismissSearchBubbleInternal()
+                hideBottomBarInternal()
+                hidePillInternal()
             }
-            collapseBtn = collapse
 
             val stopBtn = TextView(context).apply {
                 text = "STOP"
@@ -492,7 +845,7 @@ class SafetyOverlayManager(
                 setPadding(dp(12), dp(8), dp(12), dp(8))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(22).toFloat()
+                    cornerRadius = dp(20).toFloat()
                     setColor(Color.parseColor("#D32F2F"))
                 }
                 setOnClickListener {
@@ -500,6 +853,7 @@ class SafetyOverlayManager(
                     killSwitch.triggerStop()
                     controlCallbacks?.onStopAll?.invoke()
                     isBarVisible = false
+                    isBarCollapsed = false
                     dismissSearchBubbleInternal()
                     hideBottomBarInternal()
                     hidePillInternal()
@@ -507,20 +861,29 @@ class SafetyOverlayManager(
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
 
-            val bar = LinearLayout(context).apply {
+            val controlsRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(8), dp(6), dp(8), dp(6))
+                addView(micBtn)
+                addView(makeSpacer())
+                addView(keyboardBtn)
+                addView(makeSpacer())
+                addView(screenBtn)
+                addView(makeSpacer())
+                addView(endBtn)
+                addView(makeSpacer())
+                addView(stopBtn)
+            }
+
+            val panel = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(8), dp(12), dp(8))
                 background = bg
                 elevation = dp(10).toFloat()
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                addView(screenBtn)
-                addView(makeSpacer())
-                addView(micBtn)
-                addView(status)
-                addView(collapse)
-                addView(makeSpacer())
-                addView(stopBtn)
+                addView(topRow)
+                addView(caption)
+                addView(controlsRow)
             }
 
             val params = WindowManager.LayoutParams(
@@ -536,8 +899,16 @@ class SafetyOverlayManager(
             }
 
             runCatching {
-                windowManager.addView(bar, params)
-                bottomBarContainer = bar
+                panel.translationY = dp(24).toFloat()
+                panel.alpha = 0f
+                windowManager.addView(panel, params)
+                bottomBarContainer = panel
+                panel.animate()
+                    .translationY(0f)
+                    .alpha(1f)
+                    .setDuration(220L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
             }.onFailure { error ->
                 Log.w(TAG, "Could not add voice bottom bar: ${error.javaClass.simpleName}")
             }
@@ -563,28 +934,24 @@ class SafetyOverlayManager(
                 )
             }
         }
-        barStatusText?.text = lastStatus ?: if (lastScreenSharing) "Sharing" else "Live"
-        applyCollapseState()
-        bottomBarBackground?.let(::startGlowAnimation)
-    }
-
-    private fun applyCollapseState() {
-        val vis = if (isBarCollapsed) View.GONE else View.VISIBLE
-        screenShareBtn?.visibility = vis
-        muteBtn?.visibility = vis
-        barStatusText?.visibility = View.VISIBLE
-        collapseBtn?.text = if (isBarCollapsed) "▴" else "▾"
-        bottomBarContainer?.let { bar ->
-            for (i in 0 until bar.childCount) {
-                val child = bar.getChildAt(i)
-                if (child !== barStatusText && child !== collapseBtn && child !== bar.getChildAt(bar.childCount - 1)) {
-                    child.visibility = vis
-                }
-            }
-            if (isBarCollapsed) {
-                barStatusText?.text = if (lastScreenSharing) "●" else "NexTera"
+        barStatusText?.text = "✦ " + (lastStatus ?: if (lastScreenSharing) "Sharing" else if (lastMuted) "Muted" else "Listening")
+        val cap = lastCaption
+        barCaptionText?.apply {
+            if (!cap.isNullOrBlank()) {
+                text = cap
+                visibility = View.VISIBLE
             } else {
-                barStatusText?.text = lastStatus ?: if (lastScreenSharing) "Sharing" else "Live"
+                visibility = View.GONE
+            }
+        }
+
+        val bg = bottomBarBackground
+        if (bg != null) {
+            if (lastAnimating) {
+                startGlowAnimation(bg)
+            } else {
+                stopGlowAnimation()
+                bg.setStroke(dp(2), if (lastMuted) Color.parseColor("#8A3A3A") else Color.parseColor("#38507A"))
             }
         }
     }
@@ -763,6 +1130,55 @@ class SafetyOverlayManager(
     private fun stopGlowAnimation() {
         glowAnimator?.cancel()
         glowAnimator = null
+    }
+
+    private fun startPulseAnimation() {
+        if (pulseAnimator?.isRunning == true) return
+        val animator = ValueAnimator.ofFloat(1.0f, 1.07f).apply {
+            duration = 950L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { va ->
+                val scale = va.animatedValue as Float
+                collapsedBubble?.let { bubble ->
+                    bubble.scaleX = scale
+                    bubble.scaleY = scale
+                }
+                collapsedBubbleDot?.alpha = 0.6f + ((scale - 1.0f) / 0.07f) * 0.4f
+            }
+            start()
+        }
+        pulseAnimator = animator
+    }
+
+    private fun stopPulseAnimation() {
+        pulseAnimator?.cancel()
+        pulseAnimator = null
+        collapsedBubble?.let { bubble ->
+            bubble.scaleX = 1f
+            bubble.scaleY = 1f
+        }
+        collapsedBubbleDot?.alpha = 1f
+    }
+
+    private fun animateBubbleSnapX(
+        view: View,
+        params: WindowManager.LayoutParams,
+        targetX: Int,
+    ) {
+        snapAnimator?.cancel()
+        val startX = params.x
+        if (startX == targetX) return
+        snapAnimator = ValueAnimator.ofInt(startX, targetX).apply {
+            duration = 220L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { va ->
+                params.x = va.animatedValue as Int
+                runCatching { windowManager.updateViewLayout(view, params) }
+            }
+            start()
+        }
     }
 
     private fun showConfirmCardInternal(
@@ -950,6 +1366,9 @@ class SafetyOverlayManager(
 
     companion object {
         const val CONFIRM_TIMEOUT_MS = 30_000L
+        private const val BUBBLE_SIZE_DP = 56
+        private const val DISMISS_BOTTOM_OFFSET_DP = 84
+        private const val DISMISS_RADIUS_DP = 76
         private const val CHANNEL_ID = "nextera_kill_switch"
         private const val NOTIFICATION_ID = 1001
         private const val TAG = "Sarthi"
