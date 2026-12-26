@@ -1,11 +1,15 @@
 package com.sarthi.app
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -117,7 +121,29 @@ class MainActivity : ComponentActivity() {
             SarthiTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val voiceState by VoiceSessionManager.uiState.collectAsStateWithLifecycle()
+                val voiceResultCard by VoiceSessionManager.latestResultCard.collectAsStateWithLifecycle()
                 val dailyRequestCount by RequestCounter.todayCount.collectAsStateWithLifecycle()
+                val copyResultText: (String) -> Unit = { text ->
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("NexTera Result", text))
+                    Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+                }
+                val shareResultText: (String) -> Unit = { text ->
+                    runCatching {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                        startActivity(Intent.createChooser(sendIntent, "Share NexTera result"))
+                    }
+                }
+                val openSafeUrl: (String) -> Unit = { url ->
+                    if (url.startsWith("https://") || url.startsWith("http://")) {
+                        runCatching {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                    }
+                }
                 val serviceConnected by SarthiAccessibilityService.isConnected.collectAsStateWithLifecycle()
                 var enabledInSettings by remember {
                     mutableStateOf(SarthiAccessibilityService.isEnabledInSettings(this))
@@ -298,6 +324,7 @@ class MainActivity : ComponentActivity() {
                                 taskInput = uiState.taskInput,
                                 userReplyInput = uiState.userReplyInput,
                                 taskState = uiState.taskState,
+                                latestResultCard = uiState.latestResultCard ?: voiceResultCard,
                                 pausedTask = uiState.persistedActiveTask,
                                 onStartVoice = startVoiceWithPermissions,
                                 onStopVoice = { VoiceForegroundService.stop(this) },
@@ -309,6 +336,14 @@ class MainActivity : ComponentActivity() {
                                 onDiscardPausedTask = viewModel::discardPausedTask,
                                 onSubmitReply = viewModel::submitUserReply,
                                 onClearLog = viewModel::clearTaskLog,
+                                onCopyResult = copyResultText,
+                                onShareResult = shareResultText,
+                                onOpenResultLink = openSafeUrl,
+                                onRetryResult = viewModel::retryGoal,
+                                onDismissResult = {
+                                    viewModel.dismissResultCard()
+                                    VoiceSessionManager.dismissResultCard()
+                                },
                                 onOpenSettings = viewModel::openSettings,
                                 onOpenHistory = viewModel::openHistory,
                                 onOpenAccessibilitySettings = {
@@ -356,6 +391,9 @@ class MainActivity : ComponentActivity() {
                     SarthiScreen.HISTORY -> HistoryScreen(
                         entries = uiState.history,
                         onClearHistory = viewModel::clearHistory,
+                        onCopy = copyResultText,
+                        onShare = shareResultText,
+                        onOpenLink = openSafeUrl,
                         onBack = viewModel::navigateHome,
                     )
                 }

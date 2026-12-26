@@ -1,4 +1,4 @@
-package com.sarthi.app.safety
+﻿package com.sarthi.app.safety
 
 import android.Manifest
 import android.animation.ValueAnimator
@@ -33,6 +33,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.sarthi.app.MainActivity
 import com.sarthi.app.gemini.GroundedSource
+import com.sarthi.app.ui.ResultCard
+import com.sarthi.app.ui.ResultCardParser
+import com.sarthi.app.ui.ResultSourceLink
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -326,37 +329,57 @@ class SafetyOverlayManager(
         onOpenUrl: (String) -> Unit,
         onOpenFullSearch: () -> Unit,
     ) {
+        val card = ResultCardParser.fromGroundedSearch(query, answer, sources)
+        showResultCardBubble(
+            card = card,
+            onCopy = {},
+            onShare = {},
+            onOpenUrl = onOpenUrl,
+            onOpenFullSearch = onOpenFullSearch,
+        )
+    }
+
+    fun showResultCardBubble(
+        card: ResultCard,
+        onCopy: (String) -> Unit,
+        onShare: (String) -> Unit,
+        onOpenUrl: (String) -> Unit,
+        onOpenFullSearch: (() -> Unit)? = null,
+    ) {
+        val compact = ResultCardParser.toCompactBubble(card)
+        val shareText = ResultCardParser.toPlainShareText(card)
         mainHandler.post {
             dismissSearchBubbleInternal()
 
-            val card = LinearLayout(context).apply {
+            val strokeColor = if (compact.isError) Color.parseColor("#EF5350") else Color.parseColor("#00B4D8")
+            val container = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(14))
+                setPadding(dp(16), dp(14), dp(16), dp(12))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(22).toFloat()
-                    setColor(Color.parseColor("#F00C1222"))
-                    setStroke(dp(2), Color.parseColor("#00B4D8"))
+                    setColor(Color.parseColor("#F20C1222"))
+                    setStroke(dp(2), strokeColor)
                 }
                 elevation = dp(12).toFloat()
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             }
 
-            // Header: query + dismiss button
+            // Header: title + dismiss button
             val header = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             val titleView = TextView(context).apply {
-                text = "✦ ${query.take(44)}"
-                setTextColor(Color.parseColor("#80E5FF"))
+                text = compact.header
+                setTextColor(if (compact.isError) Color.parseColor("#FF8A80") else Color.parseColor("#80E5FF"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 paint.isFakeBoldText = true
                 maxLines = 1
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val closeBtn = TextView(context).apply {
-                text = "✕"
+                text = "âœ•"
                 setTextColor(Color.parseColor("#DCE8FF"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 setPadding(dp(10), dp(4), dp(6), dp(4))
@@ -364,11 +387,11 @@ class SafetyOverlayManager(
             }
             header.addView(titleView)
             header.addView(closeBtn)
-            card.addView(header)
+            container.addView(header)
 
-            // Scrollable synthesized answer
+            // Scrollable compact body
             val answerView = TextView(context).apply {
-                text = answer
+                text = compact.body
                 setTextColor(Color.WHITE)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                 setLineSpacing(dp(2).toFloat(), 1f)
@@ -378,15 +401,13 @@ class SafetyOverlayManager(
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    height = LinearLayout.LayoutParams.WRAP_CONTENT
-                }
+                )
                 addView(answerView)
             }
-            card.addView(answerScroll)
+            container.addView(answerScroll)
 
             // Clickable multi-site source chips
-            if (sources.isNotEmpty()) {
+            if (compact.sources.isNotEmpty()) {
                 val sourcesScroll = HorizontalScrollView(context).apply {
                     isHorizontalScrollBarEnabled = false
                     setPadding(0, dp(4), 0, dp(6))
@@ -395,9 +416,9 @@ class SafetyOverlayManager(
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
-                for (source in sources) {
+                for (source in compact.sources) {
                     val chip = TextView(context).apply {
-                        text = "↗ ${source.title}"
+                        text = "â†— ${source.title}"
                         setTextColor(Color.parseColor("#E3ECFF"))
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                         setPadding(dp(10), dp(6), dp(10), dp(6))
@@ -418,30 +439,55 @@ class SafetyOverlayManager(
                     chipRow.addView(chip)
                 }
                 sourcesScroll.addView(chipRow)
-                card.addView(sourcesScroll)
+                container.addView(sourcesScroll)
             }
 
-            // Footer action: open full results in Chrome
+            // Footer: Copy, Share, optional Open in Chrome
             val footer = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
+                gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, dp(4), 0, 0)
             }
-            val openChromeBtn = TextView(context).apply {
-                text = "Open in Chrome ↗"
-                setTextColor(Color.parseColor("#00E5FF"))
+            val copyBtn = TextView(context).apply {
+                text = "Copy"
+                setTextColor(Color.parseColor("#DCE8FF"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                paint.isFakeBoldText = true
-                setPadding(dp(8), dp(4), dp(4), dp(4))
+                setPadding(dp(6), dp(4), dp(12), dp(4))
                 setOnClickListener {
-                    onOpenFullSearch()
-                    dismissSearchBubbleInternal()
+                    onCopy(shareText)
+                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
                 }
             }
-            footer.addView(openChromeBtn)
-            card.addView(footer)
+            val shareBtn = TextView(context).apply {
+                text = "Share"
+                setTextColor(Color.parseColor("#DCE8FF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(6), dp(4), dp(12), dp(4))
+                setOnClickListener { onShare(shareText) }
+            }
+            footer.addView(copyBtn)
+            footer.addView(shareBtn)
+            footer.addView(
+                View(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+                },
+            )
+            if (onOpenFullSearch != null) {
+                val openChromeBtn = TextView(context).apply {
+                    text = "Open in Chrome â†—"
+                    setTextColor(Color.parseColor("#00E5FF"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    paint.isFakeBoldText = true
+                    setPadding(dp(8), dp(4), dp(4), dp(4))
+                    setOnClickListener {
+                        onOpenFullSearch()
+                        dismissSearchBubbleInternal()
+                    }
+                }
+                footer.addView(openChromeBtn)
+            }
+            container.addView(footer)
 
-            // Cap bubble height so it sits cleanly above the bottom bar without covering the whole screen.
             val screenHeight = context.resources.displayMetrics.heightPixels
             val maxHeightPx = (screenHeight * 0.42f).toInt().coerceAtLeast(dp(180))
             val screenWidth = context.resources.displayMetrics.widthPixels
@@ -455,23 +501,31 @@ class SafetyOverlayManager(
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                y = dp(92) // Above collapsible bottom bar
+                y = dp(98)
             }
 
             runCatching {
-                card.post {
-                    if (card.height > maxHeightPx) {
+                container.translationY = dp(18).toFloat()
+                container.alpha = 0f
+                container.post {
+                    if (container.height > maxHeightPx) {
                         answerScroll.layoutParams = LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT,
                             (maxHeightPx - dp(120)).coerceAtLeast(dp(90)),
                         )
-                        card.requestLayout()
+                        container.requestLayout()
                     }
                 }
-                windowManager.addView(card, params)
-                searchBubbleView = card
+                windowManager.addView(container, params)
+                searchBubbleView = container
+                container.animate()
+                    .translationY(0f)
+                    .alpha(1f)
+                    .setDuration(200L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
             }.onFailure { error ->
-                Log.w(TAG, "Could not show search result bubble: ${error.javaClass.simpleName}")
+                Log.w(TAG, "Could not show result card bubble: ${error.javaClass.simpleName}")
             }
         }
     }
@@ -549,7 +603,7 @@ class SafetyOverlayManager(
             collapsedBubbleBg = bg
 
             val orbLabel = TextView(context).apply {
-                text = "✦"
+                text = "âœ¦"
                 setTextColor(Color.parseColor("#80E5FF"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
                 gravity = Gravity.CENTER
@@ -721,7 +775,7 @@ class SafetyOverlayManager(
         if (dismissTargetView != null) return
         val size = dp(58)
         val view = TextView(context).apply {
-            text = "✕"
+            text = "âœ•"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             gravity = Gravity.CENTER
@@ -787,7 +841,7 @@ class SafetyOverlayManager(
             }
             barStatusText = status
 
-            val collapse = makeBarButton("▾") {
+            val collapse = makeBarButton("â–¾") {
                 isBarCollapsed = true
                 hideExpandedPanelOnly()
                 showOrUpdateCollapsedBubbleInternal()
@@ -811,17 +865,17 @@ class SafetyOverlayManager(
             }
             barCaptionText = caption
 
-            val screenBtn = makeBarButton("📺 Share") {
+            val screenBtn = makeBarButton("ðŸ“º Share") {
                 controlCallbacks?.onToggleScreenShare?.invoke()
             }
             screenShareBtn = screenBtn
 
-            val micBtn = makeBarButton("🎙 Mic") {
+            val micBtn = makeBarButton("ðŸŽ™ Mic") {
                 controlCallbacks?.onToggleMute?.invoke()
             }
             muteBtn = micBtn
 
-            val keyboardBtn = makeBarButton("⌨") {
+            val keyboardBtn = makeBarButton("âŒ¨") {
                 controlCallbacks?.onOpenKeyboard?.invoke()
             }
 
@@ -915,7 +969,7 @@ class SafetyOverlayManager(
         }
 
         screenShareBtn?.apply {
-            text = if (lastScreenSharing) "📺 Live" else "📺 Share"
+            text = if (lastScreenSharing) "ðŸ“º Live" else "ðŸ“º Share"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
@@ -925,7 +979,7 @@ class SafetyOverlayManager(
             }
         }
         muteBtn?.apply {
-            text = if (lastMuted) "🔇 Off" else "🎙 Mic"
+            text = if (lastMuted) "ðŸ”‡ Off" else "ðŸŽ™ Mic"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
@@ -934,7 +988,7 @@ class SafetyOverlayManager(
                 )
             }
         }
-        barStatusText?.text = "✦ " + (lastStatus ?: if (lastScreenSharing) "Sharing" else if (lastMuted) "Muted" else "Listening")
+        barStatusText?.text = "âœ¦ " + (lastStatus ?: if (lastScreenSharing) "Sharing" else if (lastMuted) "Muted" else "Listening")
         val cap = lastCaption
         barCaptionText?.apply {
             if (!cap.isNullOrBlank()) {

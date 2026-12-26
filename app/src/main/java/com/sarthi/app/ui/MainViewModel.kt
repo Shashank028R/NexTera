@@ -59,6 +59,7 @@ data class MainUiState(
     val knowledgeEntries: List<KnowledgeEntry> = emptyList(),
     val knowledgeKeyInput: String = "",
     val knowledgeValueInput: String = "",
+    val latestResultCard: ResultCard? = null,
 )
 
 data class ModelSettings(
@@ -275,6 +276,17 @@ class MainViewModel(
         launchTask(goal = _uiState.value.taskInput.trim(), resumeFrom = null)
     }
 
+    fun retryGoal(goal: String) {
+        val clean = goal.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { it.copy(taskInput = clean, latestResultCard = null) }
+        launchTask(goal = clean, resumeFrom = null)
+    }
+
+    fun dismissResultCard() {
+        _uiState.update { it.copy(latestResultCard = null) }
+    }
+
     fun describeCurrentScreen() {
         launchTask(goal = "What is on my screen? Take a screenshot if needed and describe it clearly.", resumeFrom = null)
     }
@@ -345,11 +357,13 @@ class MainViewModel(
             },
             logEvent = logEvent,
             onStateUpdate = { newState ->
+                val resultCard = ResultCardParser.fromTaskState(goal, newState)
                 _uiState.update {
                     it.copy(
                         taskState = newState,
                         persistedActiveTask = taskStateStore?.loadActiveTask(),
                         history = taskStateStore?.loadHistory().orEmpty(),
+                        latestResultCard = resultCard ?: it.latestResultCard,
                     )
                 }
             },

@@ -36,10 +36,14 @@ import java.util.Locale
 fun HistoryScreen(
     entries: List<TaskHistoryEntry>,
     onClearHistory: () -> Unit,
+    onCopy: (String) -> Unit = {},
+    onShare: (String) -> Unit = {},
+    onOpenLink: (String) -> Unit = {},
     onBack: () -> Unit,
 ) {
     val formatter = remember { SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var showCardSamples by remember { mutableStateOf(false) }
 
     if (showDeleteDialog) {
         AlertDialog(
@@ -72,14 +76,34 @@ fun HistoryScreen(
                     TextButton(onClick = onBack) { Text("Back") }
                 },
                 actions = {
-                    if (entries.isNotEmpty()) {
+                    TextButton(onClick = { showCardSamples = !showCardSamples }) {
+                        Text(if (showCardSamples) "History" else "Cards")
+                    }
+                    if (entries.isNotEmpty() && !showCardSamples) {
                         TextButton(onClick = { showDeleteDialog = true }) { Text("Delete history") }
                     }
                 },
             )
         },
     ) { innerPadding ->
-        if (entries.isEmpty()) {
+        if (showCardSamples) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(ResultCardParser.sampleCards(), key = { it.id }) { sample ->
+                    ResultCardView(
+                        card = sample,
+                        onCopy = onCopy,
+                        onShare = onShare,
+                        onOpenLink = onOpenLink,
+                    )
+                }
+            }
+        } else if (entries.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()

@@ -28,6 +28,8 @@ import com.sarthi.app.safety.ActionResult
 import com.sarthi.app.safety.AgentAction
 import com.sarthi.app.safety.KillSwitchController
 import com.sarthi.app.safety.OverlayControlCallbacks
+import com.sarthi.app.ui.ResultCard
+import com.sarthi.app.ui.ResultCardParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -93,6 +95,13 @@ object VoiceSessionManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _uiState = MutableStateFlow(VoiceUiState())
     val uiState: StateFlow<VoiceUiState> = _uiState.asStateFlow()
+
+    private val _latestResultCard = MutableStateFlow<ResultCard?>(null)
+    val latestResultCard: StateFlow<ResultCard?> = _latestResultCard.asStateFlow()
+
+    fun dismissResultCard() {
+        _latestResultCard.value = null
+    }
 
     private val cancelledToolIds = CopyOnWriteArraySet<String>()
 
@@ -600,17 +609,22 @@ object VoiceSessionManager {
                             ?: GeminiRestClient.FALLBACK_PLANNER_MODEL
                         when (val result = GeminiRestClient().searchWebGrounded(apiKey, query, primary, fallback)) {
                             is GroundedSearchResult.Success -> {
-                                SarthiAccessibilityService.showSearchResultBubble(
+                                val card = ResultCardParser.fromGroundedSearch(
                                     query = result.query,
                                     answer = result.answer,
                                     sources = result.sources,
+                                )
+                                _latestResultCard.value = card
+                                SarthiAccessibilityService.showResultCardBubble(
+                                    card = card,
+                                    fullSearchQuery = result.query,
                                 )
                                 buildJsonObject {
                                     put("status", "ok")
                                     put("answer", result.answer)
                                     put("source_count", result.sources.size)
                                     put("sources", result.sources.joinToString(", ") { it.title })
-                                    put("message", "Shown in floating bubble with clickable sources. Speak a brief 1-2 sentence takeaway.")
+                                    put("message", "Shown in floating result card with clickable sources. Speak a brief 1-2 sentence takeaway.")
                                 }
                             }
 
@@ -764,6 +778,9 @@ object VoiceSessionManager {
             logEvent = { Log.i(TAG, it) },
             onStateUpdate = { state ->
                 lastTaskState = state
+                ResultCardParser.fromTaskState(goal, state)?.let { card ->
+                    _latestResultCard.value = card
+                }
                 val latest = state.logs.lastOrNull()?.message
                 val update = when {
                     state.status == TaskStatus.DONE -> "[Task done] ${state.summary ?: "Done."}"

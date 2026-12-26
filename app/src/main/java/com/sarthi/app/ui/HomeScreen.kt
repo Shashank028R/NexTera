@@ -50,6 +50,7 @@ fun HomeScreen(
     taskInput: String,
     userReplyInput: String,
     taskState: TaskUiState,
+    latestResultCard: ResultCard?,
     pausedTask: PersistedTask?,
     onStartVoice: () -> Unit,
     onStopVoice: () -> Unit,
@@ -61,6 +62,11 @@ fun HomeScreen(
     onDiscardPausedTask: () -> Unit,
     onSubmitReply: () -> Unit,
     onClearLog: () -> Unit,
+    onCopyResult: (String) -> Unit,
+    onShareResult: (String) -> Unit,
+    onOpenResultLink: (String) -> Unit,
+    onRetryResult: (String) -> Unit,
+    onDismissResult: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
@@ -426,6 +432,18 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+
+            // Structured Result Card (latest task summary, answer with sources, list, table, error)
+            if (latestResultCard != null) {
+                ResultCardView(
+                    card = latestResultCard,
+                    onCopy = onCopyResult,
+                    onShare = onShareResult,
+                    onOpenLink = onOpenResultLink,
+                    onRetry = onRetryResult,
+                    onDismiss = onDismissResult,
+                )
             }
 
             // Live step log

@@ -4,6 +4,8 @@ import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -26,6 +28,8 @@ import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
 import com.sarthi.app.gemini.GroundedSource
 import com.sarthi.app.notifications.NexTeraNotificationListenerService
+import com.sarthi.app.ui.ResultCard
+import com.sarthi.app.ui.ResultCardParser
 import com.sarthi.app.safety.ActionResult
 import com.sarthi.app.safety.AgentAction
 import com.sarthi.app.safety.KillSwitchController
@@ -1002,12 +1006,35 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             answer: String,
             sources: List<GroundedSource>,
         ) {
+            showResultCardBubble(
+                card = ResultCardParser.fromGroundedSearch(query, answer, sources),
+                fullSearchQuery = query,
+            )
+        }
+
+        fun showResultCardBubble(
+            card: ResultCard,
+            fullSearchQuery: String? = null,
+        ) {
             val service = instance ?: return
             if (!service::overlayManager.isInitialized) return
-            service.overlayManager.showSearchResultBubble(
-                query = query,
-                answer = answer,
-                sources = sources,
+            service.overlayManager.showResultCardBubble(
+                card = card,
+                onCopy = { text ->
+                    val cm = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("NexTera Result", text))
+                },
+                onShare = { text ->
+                    runCatching {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                        val chooser = Intent.createChooser(sendIntent, "Share NexTera result")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        service.startActivity(chooser)
+                    }
+                },
                 onOpenUrl = { url ->
                     if (url.startsWith("https://") || url.startsWith("http://")) {
                         runCatching {
@@ -1017,8 +1044,8 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
                         }
                     }
                 },
-                onOpenFullSearch = {
-                    service.performWebSearch(query)
+                onOpenFullSearch = fullSearchQuery?.takeIf { it.isNotBlank() }?.let { q ->
+                    { service.performWebSearch(q) }
                 },
             )
         }
