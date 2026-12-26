@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.Sarthi" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

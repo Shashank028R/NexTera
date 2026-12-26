@@ -1,0 +1,214 @@
+package com.sarthi.app.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    uiState: MainUiState,
+    onApiKeyChanged: (String) -> Unit,
+    onSaveKey: () -> Unit,
+    onTestKey: () -> Unit,
+    onClearKey: () -> Unit,
+    onBack: () -> Unit,
+) {
+    var showKeyText by remember { mutableStateOf(false) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Settings") },
+                navigationIcon = {
+                    TextButton(onClick = onBack) {
+                        Text("Back")
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (uiState.hasSavedKey) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                ),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Stored key status",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (uiState.hasSavedKey) {
+                            "Key saved (encrypted with Android Keystore AES-256-GCM)"
+                        } else {
+                            "No API key saved"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = uiState.apiKeyInput,
+                onValueChange = onApiKeyChanged,
+                label = {
+                    Text(
+                        if (uiState.hasSavedKey) {
+                            "New Gemini API key (optional)"
+                        } else {
+                            "Gemini API key"
+                        },
+                    )
+                },
+                placeholder = { Text("Paste key from Google AI Studio") },
+                singleLine = true,
+                visualTransformation = if (showKeyText) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                trailingIcon = {
+                    TextButton(onClick = { showKeyText = !showKeyText }) {
+                        Text(if (showKeyText) "Hide" else "Show")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Button(
+                    onClick = onSaveKey,
+                    enabled = !uiState.isTesting && uiState.apiKeyInput.isNotBlank(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Save key")
+                }
+                OutlinedButton(
+                    onClick = onTestKey,
+                    enabled = !uiState.isTesting,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (uiState.isTesting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Text("Test key")
+                    }
+                }
+            }
+
+            if (uiState.hasSavedKey) {
+                TextButton(
+                    onClick = onClearKey,
+                    enabled = !uiState.isTesting,
+                ) {
+                    Text("Clear saved key")
+                }
+            }
+
+            uiState.statusBanner?.let { banner ->
+                val (containerColor, contentColor, title) = when (banner) {
+                    is KeyStatusBanner.Success -> Triple(
+                        MaterialTheme.colorScheme.secondaryContainer,
+                        MaterialTheme.colorScheme.onSecondaryContainer,
+                        "Success",
+                    )
+
+                    is KeyStatusBanner.Error -> Triple(
+                        MaterialTheme.colorScheme.errorContainer,
+                        MaterialTheme.colorScheme.onErrorContainer,
+                        "Error",
+                    )
+
+                    is KeyStatusBanner.Info -> Triple(
+                        MaterialTheme.colorScheme.surfaceVariant,
+                        MaterialTheme.colorScheme.onSurfaceVariant,
+                        "Status",
+                    )
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = containerColor,
+                        contentColor = contentColor,
+                    ),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = when (banner) {
+                                is KeyStatusBanner.Success -> banner.message
+                                is KeyStatusBanner.Error -> banner.message
+                                is KeyStatusBanner.Info -> banner.message
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = "Your key stays on this device encrypted with an Android Keystore AES key " +
+                    "and is sent only in the x-goog-api-key header to generativelanguage.googleapis.com. " +
+                    "\"Test key\" calls GET /v1beta/models?pageSize=1 (zero generation tokens). " +
+                    "If the field is blank, \"Test key\" tests your saved encrypted key.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
