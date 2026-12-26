@@ -22,14 +22,17 @@ import com.sarthi.app.gemini.LiveToolResponse
 import com.sarthi.app.safety.ActionResult
 import com.sarthi.app.safety.AgentAction
 import com.sarthi.app.safety.KillSwitchController
+import com.sarthi.app.safety.OverlayControlCallbacks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -48,6 +51,7 @@ data class VoiceUiState(
     val hasResumptionHandle: Boolean = false,
     val activeModel: String = LiveProtocol.DEFAULT_LIVE_MODEL,
     val isMuted: Boolean = false,
+    val isScreenSharing: Boolean = false,
     val isSpeaking: Boolean = false,
     val isThinking: Boolean = false,
     val audioLevel: Float = 0f,
@@ -66,6 +70,7 @@ data class VoiceUiState(
 object VoiceSessionManager {
     private const val TAG = "Sarthi"
     private const val MAX_TRANSCRIPT_ENTRIES = 40
+    private const val SCREEN_SHARE_INTERVAL_MS = 2_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _uiState = MutableStateFlow(VoiceUiState())
@@ -90,6 +95,9 @@ object VoiceSessionManager {
 
     @Volatile
     private var confirmNoticeJob: Job? = null
+
+    @Volatile
+    private var screenShareJob: Job? = null
 
     @Volatile
     private var activeTaskJob: Job? = null
@@ -197,6 +205,13 @@ object VoiceSessionManager {
         }
 
         registerNetworkCallback(appCtx, client)
+        SarthiAccessibilityService.setOverlayControlCallbacks(
+            OverlayControlCallbacks(
+                onToggleScreenShare = { toggleScreenShare() },
+                onToggleMute = { toggleMute() },
+            ),
+        )
+        syncBottomBar()
         client.start(apiKey = apiKey, model = liveModel, voiceName = voiceName)
         Log.i(TAG, "VoiceSessionManager started (model=$liveModel, voice=$voiceName)")
         return true
@@ -206,9 +221,80 @@ object VoiceSessionManager {
         val next = !_uiState.value.isMuted
         audioEngine?.setMuted(next)
         _uiState.update { it.copy(isMuted = next, audioLevel = if (next && !it.isSpeaking) 0f else it.audioLevel) }
+        syncBottomBar()
+    }
+
+    fun toggleScreenShare() {
+        if (!_uiState.value.isRunning) return
+        val next = !_uiState.value.isScreenSharing
+        _uiState.update { it.copy(isScreenSharing = next) }
+        if (next) {
+            startScreenShareLoop()
+        } else {
+            stopScreenShareLoop()
+        }
+        syncBottomBar()
+        Log.i(TAG, "Live screen share toggled: $next")
+    }
+
+    private fun startScreenShareLoop() {
+        screenShareJob?.cancel()
+        screenShareJob = scope.launch {
+            var lastBlockedPackage: String? = null
+            while (isActive && _uiState.value.isRunning && _uiState.value.isScreenSharing) {
+                val client = liveClient ?: break
+                when (val result = SarthiAccessibilityService.captureScreenFrameForLive()) {
+                    is ActionResult.Success -> {
+                        lastBlockedPackage = null
+                        val b64 = result.data
+                        if (!b64.isNullOrBlank()) {
+                            client.sendVideoFrame(b64)
+                        }
+                    }
+
+                    is ActionResult.Blocked -> {
+                        val fg = SarthiAccessibilityService.currentForegroundPackageName()
+                        if (fg != lastBlockedPackage) {
+                            lastBlockedPackage = fg
+                            Log.i(TAG, "Screen share paused on blocked app: ${result.reason}")
+                        }
+                    }
+
+                    is ActionResult.Error -> {
+                        Log.w(TAG, "Screen share frame skipped: ${result.message}")
+                    }
+
+                    else -> Unit
+                }
+                delay(SCREEN_SHARE_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun stopScreenShareLoop() {
+        screenShareJob?.cancel()
+        screenShareJob = null
+    }
+
+    private fun syncBottomBar() {
+        val state = _uiState.value
+        val statusText = when {
+            activeTaskJob?.isActive == true -> "Step ${lastTaskState.currentStep}"
+            state.isSpeaking -> "Speaking"
+            state.isScreenSharing -> "Sharing"
+            state.isRunning -> "Live"
+            else -> null
+        }
+        SarthiAccessibilityService.updateVoiceBottomBar(
+            visible = state.isRunning,
+            isScreenSharing = state.isScreenSharing,
+            isMuted = state.isMuted,
+            statusText = statusText,
+        )
     }
 
     fun stop() {
+        stopScreenShareLoop()
         unregisterNetworkCallback()
         eventJob?.cancel()
         eventJob = null
@@ -226,10 +312,19 @@ object VoiceSessionManager {
         _uiState.update {
             it.copy(
                 isRunning = false,
+                isScreenSharing = false,
+                isSpeaking = false,
+                isThinking = false,
                 connectionState = LiveConnectionState.DISCONNECTED,
                 hasResumptionHandle = false,
             )
         }
+        SarthiAccessibilityService.updateVoiceBottomBar(
+            visible = false,
+            isScreenSharing = false,
+            isMuted = false,
+            statusText = null,
+        )
         Log.i(TAG, "VoiceSessionManager stopped")
     }
 
@@ -240,18 +335,22 @@ object VoiceSessionManager {
     ) {
         when (event) {
             is LiveServerEvent.AudioChunk -> {
+                val wasSpeaking = _uiState.value.isSpeaking
                 _uiState.update { it.copy(isSpeaking = true, isThinking = false) }
+                if (!wasSpeaking) syncBottomBar()
                 engine.playPcm24kBase64(event.base64Data)
             }
 
             LiveServerEvent.Interrupted -> {
                 engine.flushPlayback()
                 _uiState.update { it.copy(isSpeaking = false, isThinking = false, audioLevel = 0f) }
+                syncBottomBar()
                 flushTranscriptBuffers()
             }
 
             LiveServerEvent.TurnComplete -> {
                 _uiState.update { it.copy(isSpeaking = false, isThinking = false, audioLevel = 0f) }
+                syncBottomBar()
                 flushTranscriptBuffers()
             }
 
@@ -333,6 +432,40 @@ object VoiceSessionManager {
                     }
                 }
 
+                "read_notifications" -> {
+                    when (val result = SarthiAccessibilityService.executeAction(AgentAction.ReadNotifications)) {
+                        is ActionResult.Success -> buildJsonObject {
+                            put("status", "ok")
+                            put("message", result.message)
+                            put("notifications", result.data.orEmpty())
+                        }
+
+                        else -> toActionResponse(result)
+                    }
+                }
+
+                "screenshot" -> {
+                    when (val result = SarthiAccessibilityService.captureScreenFrameForLive()) {
+                        is ActionResult.Success -> {
+                            val b64 = result.data
+                            if (!b64.isNullOrBlank()) {
+                                client.sendVideoFrame(b64)
+                                buildJsonObject {
+                                    put("status", "ok")
+                                    put("message", "Screenshot frame sent via live video stream. Describe what you see on screen now.")
+                                }
+                            } else {
+                                buildJsonObject {
+                                    put("status", "error")
+                                    put("message", "Screenshot data was empty.")
+                                }
+                            }
+                        }
+
+                        else -> toActionResponse(result)
+                    }
+                }
+
                 "open_app" -> {
                     val appName = call.args["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.OpenApp(appName)))
@@ -375,10 +508,12 @@ object VoiceSessionManager {
             ?: GeminiRestClient.DEFAULT_PLANNER_MODEL
         val fallback = prefs.getString("fallback_model", GeminiRestClient.FALLBACK_PLANNER_MODEL)
             ?: GeminiRestClient.FALLBACK_PLANNER_MODEL
+        val thinking = prefs.getString("thinking_level", GeminiRestClient.DEFAULT_THINKING_LEVEL)
+            ?: GeminiRestClient.DEFAULT_THINKING_LEVEL
 
         val killSwitch = SarthiAccessibilityService.getKillSwitchController() ?: fallbackKillSwitch
         var lastNotifiedMessage: String? = null
-        val geminiClient = GeminiRestClient()
+        val geminiClient = GeminiRestClient(thinkingLevelOverride = thinking)
         val taskStore = FileTaskStateStore.create(ctx)
         val interruptChecker = AndroidInterruptChecker(
             context = ctx,

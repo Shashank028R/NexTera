@@ -50,7 +50,14 @@ object LiveProtocol {
         Always reply in the user's language (Hindi, English, or mixed Hinglish matching how they speak).
         Keep spoken responses VERY brief—state ONLY the main point. Never narrate intermediate steps or say filler like "process chal raha hai" or "I am checking the screen".
         Tool rules:
-        - For multi-step phone tasks (searching, installing apps, changing settings, navigating inside apps), call start_task(goal). Acknowledge briefly in 2-4 words (e.g., "Theek hai, shuru kar raha hoon." or "Starting now."), then stay quiet until you receive a completion, error, stop, blocked, question, or confirmation update.
+        - You CAN interact with the user's screen by calling start_task(goal). NEVER refuse safe on-screen requests or tell the user to tap/click/type/clear something themselves (unless a tool returns "blocked" or asks for a safety confirmation card).
+        - Call start_task(goal) for BOTH multi-step phone tasks AND single on-screen actions: clicking/tapping a visible button or item, clearing/removing/deleting text inside a textbox, typing text, scrolling, toggling switches, navigating inside apps, searching, installing apps, or changing settings.
+        - When screen sharing is active and the user refers to something visually (e.g., "click on that", "remove what's written in the box"), look at the live screen frames and pass the EXACT visible label, icon description, or textbox name into start_task(goal) — never pass vague words like "that" or "it". For example: start_task("tap the Search button") or start_task("clear all text in the search textbox").
+        - Acknowledge start_task briefly in 2-4 words (e.g., "Theek hai, kar raha hoon." or "Doing it now."), then stay quiet until you receive a completion, error, stop, blocked, question, or confirmation update.
+        - If screen sharing is active, you receive live screen frames continuously—use them directly to understand what is on screen.
+        - If screen sharing is OFF and the user asks "what is on my screen" or to describe an image, call screenshot() first so you actually see the screen.
+        - If the user asks to check, read, or describe their notifications (e.g., "what are my notifications?", "meri notifications batao"), call read_notifications() and briefly summarize the important ones in the user's language. Note if protected banking/OTP notifications were hidden or if Notification Access needs to be enabled.
+        - If the user asks "show me where X is" or "show me the X setting", call start_task(goal) instructing it to FIND X and call highlight(id, label) instead of opening X directly.
         - For simple instant commands (opening an app, going back, going home), call open_app(name), back(), or home().
         - When the user says "stop", "ruko", "band karo", or "cancel", call stop_task() immediately.
         - Call task_status() when the user asks how the task is going.
@@ -62,6 +69,8 @@ object LiveProtocol {
         "start_task",
         "stop_task",
         "task_status",
+        "read_notifications",
+        "screenshot",
         "open_app",
         "back",
         "home",
@@ -76,13 +85,13 @@ object LiveProtocol {
                     add(
                         buildJsonObject {
                             put("name", "start_task")
-                            put("description", "Start a multi-step task asynchronously on the phone (e.g., search Play Store for VLC and install it, turn on dark theme).")
+                            put("description", "Execute an action or multi-step task directly on the phone screen: tap/click a visible button or item, clear/remove text inside a textbox, type text, scroll, toggle switches, highlight an element, search, install apps, or change settings. Always use exact visible labels/names from the screen.")
                             putJsonObject("parameters") {
                                 put("type", "OBJECT")
                                 putJsonObject("properties") {
                                     putJsonObject("goal") {
                                         put("type", "STRING")
-                                        put("description", "Clear description of the task goal.")
+                                        put("description", "Specific action or task goal describing exact visible button/textbox labels (e.g., 'tap the Search button', 'clear all text in the search textbox').")
                                     }
                                 }
                                 putJsonArray("required") { add(JsonPrimitive("goal")) }
@@ -91,6 +100,8 @@ object LiveProtocol {
                     )
                     add(noArgDecl("stop_task", "Immediately stop any active phone task (kill switch)."))
                     add(noArgDecl("task_status", "Get current status and latest step of the background phone task."))
+                    add(noArgDecl("read_notifications", "Read active phone notifications (app, title, text) and describe them. Protected banking/UPI/password notifications and OTP/PIN codes are hidden automatically."))
+                    add(noArgDecl("screenshot", "Capture the current screen as a JPEG image so you can see what is on screen. Blocked in banking/UPI/password apps."))
                     add(
                         buildJsonObject {
                             put("name", "open_app")
@@ -170,6 +181,22 @@ object LiveProtocol {
                 putJsonObject("audio") {
                     put("data", base64Pcm16kMono)
                     put("mimeType", INPUT_AUDIO_MIME_TYPE)
+                }
+            }
+        }
+        return json.encodeToString(message)
+    }
+
+    /**
+     * Sends a JPEG screen frame over the Live WebSocket using the current
+     * `realtimeInput.video` field (replacing deprecated `mediaChunks`).
+     */
+    fun buildVideoFrameMessage(base64Jpeg: String): String {
+        val message = buildJsonObject {
+            putJsonObject("realtimeInput") {
+                putJsonObject("video") {
+                    put("data", base64Jpeg)
+                    put("mimeType", "image/jpeg")
                 }
             }
         }

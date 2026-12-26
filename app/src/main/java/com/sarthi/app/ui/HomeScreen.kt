@@ -42,6 +42,7 @@ import com.sarthi.app.voice.VoiceUiState
 fun HomeScreen(
     hasSavedKey: Boolean,
     isAccessibilityEnabled: Boolean,
+    isNotificationAccessEnabled: Boolean,
     notificationsGranted: Boolean,
     voiceState: VoiceUiState,
     taskInput: String,
@@ -61,6 +62,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
+    onOpenNotificationAccessSettings: () -> Unit,
     onRequestNotifications: () -> Unit,
 ) {
     val isActive = taskState.status == TaskStatus.RUNNING || taskState.status == TaskStatus.ASKING_USER
@@ -178,6 +180,19 @@ fun HomeScreen(
                 ) {
                     Text("Manage Accessibility Settings")
                 }
+            }
+
+            OutlinedButton(
+                onClick = onOpenNotificationAccessSettings,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (isNotificationAccessEnabled) {
+                        "Notification Access: ON (Manage)"
+                    } else {
+                        "Enable Notification Access (Read Notifications)"
+                    },
+                )
             }
 
             // Live voice card

@@ -49,6 +49,7 @@ data class MainUiState(
     val fallbackModel: String = GeminiRestClient.FALLBACK_PLANNER_MODEL,
     val liveModel: String = LiveProtocol.DEFAULT_LIVE_MODEL,
     val liveVoiceName: String = LiveProtocol.DEFAULT_VOICE_NAME,
+    val thinkingLevel: String = GeminiRestClient.DEFAULT_THINKING_LEVEL,
     val taskState: TaskUiState = TaskUiState(),
     val persistedActiveTask: PersistedTask? = null,
     val history: List<TaskHistoryEntry> = emptyList(),
@@ -59,6 +60,7 @@ data class ModelSettings(
     val fallbackModel: String = GeminiRestClient.FALLBACK_PLANNER_MODEL,
     val liveModel: String = LiveProtocol.DEFAULT_LIVE_MODEL,
     val liveVoiceName: String = LiveProtocol.DEFAULT_VOICE_NAME,
+    val thinkingLevel: String = GeminiRestClient.DEFAULT_THINKING_LEVEL,
 )
 
 class MainViewModel(
@@ -79,6 +81,7 @@ class MainViewModel(
             fallbackModel = initialModels.fallbackModel,
             liveModel = initialModels.liveModel,
             liveVoiceName = initialModels.liveVoiceName,
+            thinkingLevel = initialModels.thinkingLevel,
             taskState = TaskUiState(activeModel = initialModels.plannerModel),
             persistedActiveTask = taskStateStore?.loadActiveTask(),
             history = taskStateStore?.loadHistory().orEmpty(),
@@ -170,25 +173,33 @@ class MainViewModel(
         _uiState.update { it.copy(liveVoiceName = value) }
     }
 
+    fun onThinkingLevelChanged(value: String) {
+        _uiState.update { it.copy(thinkingLevel = value) }
+    }
+
     fun saveModels() {
         val primary = _uiState.value.plannerModel.trim().ifEmpty { GeminiRestClient.DEFAULT_PLANNER_MODEL }
         val fallback = _uiState.value.fallbackModel.trim().ifEmpty { GeminiRestClient.FALLBACK_PLANNER_MODEL }
         val live = _uiState.value.liveModel.trim().ifEmpty { LiveProtocol.DEFAULT_LIVE_MODEL }
         val voice = _uiState.value.liveVoiceName.trim().ifEmpty { LiveProtocol.DEFAULT_VOICE_NAME }
-        saveModelConfig(ModelSettings(primary, fallback, live, voice))
-        logEvent("Models updated: primary=$primary fallback=$fallback live=$live voice=$voice")
+        val thinking = _uiState.value.thinkingLevel.trim().lowercase().takeIf {
+            it in setOf("minimal", "low", "medium", "high")
+        } ?: GeminiRestClient.DEFAULT_THINKING_LEVEL
+        saveModelConfig(ModelSettings(primary, fallback, live, voice, thinking))
+        logEvent("Models updated: primary=$primary fallback=$fallback live=$live voice=$voice thinking=$thinking")
         _uiState.update {
             it.copy(
                 plannerModel = primary,
                 fallbackModel = fallback,
                 liveModel = live,
                 liveVoiceName = voice,
+                thinkingLevel = thinking,
                 taskState = if (it.taskState.status == TaskStatus.IDLE) {
                     it.taskState.copy(activeModel = primary)
                 } else {
                     it.taskState
                 },
-                statusBanner = KeyStatusBanner.Info("Model settings saved ($primary / $fallback / $live • voice: $voice)."),
+                statusBanner = KeyStatusBanner.Info("Model settings saved ($primary • thinking: $thinking • voice: $voice)."),
             )
         }
     }
@@ -208,6 +219,10 @@ class MainViewModel(
 
     fun runTask() {
         launchTask(goal = _uiState.value.taskInput.trim(), resumeFrom = null)
+    }
+
+    fun describeCurrentScreen() {
+        launchTask(goal = "What is on my screen? Take a screenshot if needed and describe it clearly.", resumeFrom = null)
     }
 
     private fun launchTask(goal: String, resumeFrom: PersistedTask?) {
@@ -239,16 +254,18 @@ class MainViewModel(
 
         val primary = _uiState.value.plannerModel.trim().ifEmpty { GeminiRestClient.DEFAULT_PLANNER_MODEL }
         val fallback = _uiState.value.fallbackModel.trim().ifEmpty { GeminiRestClient.FALLBACK_PLANNER_MODEL }
+        val thinking = _uiState.value.thinkingLevel.trim().ifEmpty { GeminiRestClient.DEFAULT_THINKING_LEVEL }
+        val configuredClient = GeminiRestClient(thinkingLevelOverride = thinking)
         val killSwitch = SarthiAccessibilityService.getKillSwitchController() ?: fallbackKillSwitch
         SarthiAccessibilityService.clearUserTouchFlag()
 
         val planner = SubtaskPlanner(
-            geminiClient = geminiRestClient,
+            geminiClient = configuredClient,
             primaryModel = primary,
             fallbackModel = fallback,
         )
         val runner = TaskRunner(
-            geminiClient = geminiRestClient,
+            geminiClient = configuredClient,
             executeAction = { action -> SarthiAccessibilityService.executeAction(action) },
             killSwitch = killSwitch,
             primaryModel = primary,

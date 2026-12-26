@@ -120,6 +120,11 @@ class LiveClient(
         activeSocket?.send(LiveProtocol.buildAudioChunkMessage(base64Pcm16kMono))
     }
 
+    fun sendVideoFrame(base64Jpeg: String) {
+        if (!setupReady.get()) return
+        activeSocket?.send(LiveProtocol.buildVideoFrameMessage(base64Jpeg))
+    }
+
     fun sendTextUpdate(text: String) {
         if (!setupReady.get()) return
         activeSocket?.send(LiveProtocol.buildTextMessage(text))

@@ -30,6 +30,7 @@ import com.sarthi.app.agent.FileTaskStateStore
 import com.sarthi.app.data.EncryptedApiKeyStore
 import com.sarthi.app.gemini.GeminiRestClient
 import com.sarthi.app.gemini.LiveProtocol
+import com.sarthi.app.notifications.NexTeraNotificationListenerService
 import com.sarthi.app.ui.HistoryScreen
 import com.sarthi.app.ui.HomeScreen
 import com.sarthi.app.ui.LiveVoiceScreen
@@ -65,6 +66,8 @@ class MainActivity : ComponentActivity() {
                         ?: LiveProtocol.DEFAULT_LIVE_MODEL,
                     liveVoiceName = modelPrefs.getString("live_voice_name", LiveProtocol.DEFAULT_VOICE_NAME)
                         ?: LiveProtocol.DEFAULT_VOICE_NAME,
+                    thinkingLevel = modelPrefs.getString("thinking_level", GeminiRestClient.DEFAULT_THINKING_LEVEL)
+                        ?: GeminiRestClient.DEFAULT_THINKING_LEVEL,
                 )
             },
             saveModelConfig = { settings ->
@@ -73,6 +76,7 @@ class MainActivity : ComponentActivity() {
                     .putString("fallback_model", settings.fallbackModel)
                     .putString("live_model", settings.liveModel)
                     .putString("live_voice_name", settings.liveVoiceName)
+                    .putString("thinking_level", settings.thinkingLevel)
                     .apply()
             },
             logEvent = { message -> Log.i(TAG, message) },
@@ -104,6 +108,9 @@ class MainActivity : ComponentActivity() {
                 val serviceConnected by SarthiAccessibilityService.isConnected.collectAsStateWithLifecycle()
                 var enabledInSettings by remember {
                     mutableStateOf(SarthiAccessibilityService.isEnabledInSettings(this))
+                }
+                var notificationAccessEnabled by remember {
+                    mutableStateOf(NexTeraNotificationListenerService.isEnabledInSettings(this))
                 }
                 var notificationsGranted by remember {
                     mutableStateOf(
@@ -143,6 +150,7 @@ class MainActivity : ComponentActivity() {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
                             enabledInSettings = SarthiAccessibilityService.isEnabledInSettings(this@MainActivity)
+                            notificationAccessEnabled = NexTeraNotificationListenerService.isEnabledInSettings(this@MainActivity)
                             notificationsGranted = ContextCompat.checkSelfPermission(
                                 this@MainActivity,
                                 Manifest.permission.POST_NOTIFICATIONS,
@@ -182,17 +190,39 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Update floating overlay pill (idle = static STOP pill, no animation loop).
-                LaunchedEffect(voiceState.isRunning, voiceState.isSpeaking, uiState.taskState.status, uiState.taskState.currentStep) {
+                // Show collapsible bottom bar while Live Voice is active; static STOP pill when idle.
+                LaunchedEffect(
+                    voiceState.isRunning,
+                    voiceState.isScreenSharing,
+                    voiceState.isMuted,
+                    voiceState.isSpeaking,
+                    uiState.taskState.status,
+                    uiState.taskState.currentStep,
+                ) {
                     val taskActive = uiState.taskState.status == com.sarthi.app.agent.TaskStatus.RUNNING
-                    val pillActive = taskActive || voiceState.isRunning
-                    val pillText = when {
+                    val statusText = when {
                         taskActive -> "Step ${uiState.taskState.currentStep}"
                         voiceState.isSpeaking -> "Speaking"
-                        voiceState.isRunning -> "Listening"
+                        voiceState.isScreenSharing -> "Sharing"
+                        voiceState.isRunning -> "Live"
                         else -> null
                     }
-                    SarthiAccessibilityService.updateOverlayPill(pillText, pillActive)
+                    if (voiceState.isRunning) {
+                        SarthiAccessibilityService.updateVoiceBottomBar(
+                            visible = true,
+                            isScreenSharing = voiceState.isScreenSharing,
+                            isMuted = voiceState.isMuted,
+                            statusText = statusText,
+                        )
+                    } else {
+                        SarthiAccessibilityService.updateVoiceBottomBar(
+                            visible = false,
+                            isScreenSharing = false,
+                            isMuted = false,
+                            statusText = null,
+                        )
+                        SarthiAccessibilityService.updateOverlayPill(statusText, taskActive)
+                    }
                 }
 
                 BackHandler(enabled = uiState.currentScreen != SarthiScreen.HOME) {
@@ -209,6 +239,7 @@ class MainActivity : ComponentActivity() {
                                 taskInput = uiState.taskInput,
                                 onTaskInputChanged = viewModel::onTaskInputChanged,
                                 onRunTask = viewModel::runTask,
+                                onToggleScreenShare = { VoiceSessionManager.toggleScreenShare() },
                                 onResumeTask = viewModel::resumeTask,
                                 onDiscardPausedTask = viewModel::discardPausedTask,
                                 onToggleMute = { VoiceSessionManager.toggleMute() },
@@ -220,6 +251,7 @@ class MainActivity : ComponentActivity() {
                             HomeScreen(
                                 hasSavedKey = uiState.hasSavedKey,
                                 isAccessibilityEnabled = serviceConnected || enabledInSettings,
+                                isNotificationAccessEnabled = notificationAccessEnabled,
                                 notificationsGranted = notificationsGranted,
                                 voiceState = voiceState,
                                 taskInput = uiState.taskInput,
@@ -241,6 +273,9 @@ class MainActivity : ComponentActivity() {
                                 onOpenAccessibilitySettings = {
                                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                                 },
+                                onOpenNotificationAccessSettings = {
+                                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                },
                                 onRequestNotifications = {
                                     notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 },
@@ -258,6 +293,7 @@ class MainActivity : ComponentActivity() {
                         onFallbackModelChanged = viewModel::onFallbackModelChanged,
                         onLiveModelChanged = viewModel::onLiveModelChanged,
                         onLiveVoiceNameChanged = viewModel::onLiveVoiceNameChanged,
+                        onThinkingLevelChanged = viewModel::onThinkingLevelChanged,
                         onSaveModels = viewModel::saveModels,
                         onBack = viewModel::navigateHome,
                     )

@@ -477,12 +477,27 @@ class TaskRunner(
                             return persistAndFinish(TaskStatus.STOPPED, "Stopped by kill switch.", StepLogKind.SAFETY)
                         }
 
+                        var extraInlineImageB64: String? = null
                         val resultJson = when (result) {
                             is ActionResult.Success -> {
                                 if (riskyKey != null) {
                                     executedRiskyKeys.add(riskyKey)
                                 }
-                                if (action is AgentAction.ReadScreen && result.data != null) {
+                                if (action is AgentAction.Screenshot && result.data != null) {
+                                    extraInlineImageB64 = result.data
+                                    emit(TaskStatus.RUNNING, StepLogKind.INFO, "📷 Sent downscaled screenshot (${result.data.length / 1024} KB b64)")
+                                    buildJsonObject {
+                                        put("status", "ok")
+                                        put("message", "Screenshot attached below as image/jpeg.")
+                                    }
+                                } else if (action is AgentAction.ReadNotifications && result.data != null) {
+                                    emit(TaskStatus.RUNNING, StepLogKind.INFO, result.message)
+                                    buildJsonObject {
+                                        put("status", "ok")
+                                        put("message", result.message)
+                                        put("notifications", result.data)
+                                    }
+                                } else if (action is AgentAction.ReadScreen && result.data != null) {
                                     latestScreen = result.data
                                     emit(TaskStatus.RUNNING, StepLogKind.INFO, "Read screen (${latestScreen.length} chars)")
                                     buildJsonObject {
@@ -547,7 +562,7 @@ class TaskRunner(
                             }
                         }
 
-                        contents.add(buildFunctionResponseTurn(primaryCall, resultJson, extraCalls))
+                        contents.add(buildFunctionResponseTurn(primaryCall, resultJson, extraCalls, extraInlineImageB64))
                     }
                 }
             }
@@ -739,10 +754,21 @@ class TaskRunner(
         primaryCall: GeminiToolCall,
         primaryResponse: JsonObject,
         extraCalls: List<GeminiToolCall>,
+        inlineJpegBase64: String? = null,
     ): JsonObject = buildJsonObject {
         put("role", "user")
         putJsonArray("parts") {
             add(functionResponsePart(primaryCall, primaryResponse))
+            if (!inlineJpegBase64.isNullOrBlank()) {
+                add(
+                    buildJsonObject {
+                        putJsonObject("inlineData") {
+                            put("mimeType", "image/jpeg")
+                            put("data", inlineJpegBase64)
+                        }
+                    },
+                )
+            }
             for (extra in extraCalls) {
                 add(
                     functionResponsePart(
@@ -778,6 +804,11 @@ class TaskRunner(
                         val compactParts = buildJsonArray {
                             for (part in parts) {
                                 val partObj = part as? JsonObject
+                                // Drop bulky older screenshots once the next turn is complete.
+                                if (partObj?.containsKey("inlineData") == true) {
+                                    add(buildJsonObject { put("text", "[older screenshot omitted]") })
+                                    continue
+                                }
                                 val fr = partObj?.get("functionResponse")?.jsonObject
                                 if (fr != null) {
                                     val resp = fr["response"]?.jsonObject
@@ -853,7 +884,12 @@ class TaskRunner(
             5. Call ask_user(question) when a request is ambiguous or requires a choice from the user.
             6. Never ask for or attempt to enter passwords, OTPs, or PINs.
             7. If a tool returns status "blocked", "denied", or "skipped_already_done", respect it immediately—never bypass or repeat it; report it to the user or move on.
-            8. Prefer direct tools like open_app or open_settings (e.g., open_settings("display") for dark theme) instead of hunting manually through the launcher.
+            8. For direct actions (e.g., "open Bluetooth", "change brightness", "turn on dark theme"), use open_app or open_settings.
+            9. IMPORTANT — For "what's on my screen" / "describe this image" / visual questions, ALWAYS call screenshot() FIRST so you see the actual pixels (never guess from node text alone).
+            10. IMPORTANT — For "show me where X is" / "show me the X setting", DO NOT just call open_settings(X) and stop. Instead open Settings home or the parent page, search or scroll until X's row/button is visible on screen, call highlight(id, label) to circle it WITHOUT tapping it, and tell the user where it is.
+            11. Think carefully for logical questions or multi-step hard tasks before acting, and explain briefly when done.
+            12. To clear/remove/delete text written inside an editable textbox or search bar, call type_text(id, "") with an empty string (or tap the field's visible Clear / X button if one exists), then verify on the next screen read that the field is empty.
+            13. To check or summarize the user's notifications, call read_notifications() (protected banking/UPI/password notifications and OTP codes are automatically hidden).
         """.trimIndent()
     }
 }

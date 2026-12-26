@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
@@ -32,12 +33,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+data class OverlayControlCallbacks(
+    val onToggleScreenShare: () -> Unit,
+    val onToggleMute: () -> Unit,
+)
+
 /**
  * Displays:
- * - Compact floating STOP / active-step overlay pill (TYPE_ACCESSIBILITY_OVERLAY),
- *   hidden from ScreenReader and with ZERO animation loop when idle.
- * - Ongoing STOP notification.
- * - 30-second Allow/Deny confirmation card (touch only).
+ * - Idle: static compact red STOP pill (ZERO animation loop).
+ * - Active voice/task: collapsible Gemini-like bottom floating bar with Screen Share,
+ *   Mic Mute, current status/step, Collapse/Expand, and STOP.
+ * - Highlight ring ("show me where") and 30s touch-only Allow/Deny confirmation card.
+ * All overlay windows are TYPE_ACCESSIBILITY_OVERLAY and hidden from ScreenReader.
  */
 class SafetyOverlayManager(
     private val context: Context,
@@ -50,9 +57,25 @@ class SafetyOverlayManager(
     private var pillContainer: LinearLayout? = null
     private var pillStatusLabel: TextView? = null
     private var pillBackground: GradientDrawable? = null
+    private var pillParams: WindowManager.LayoutParams? = null
     private var glowAnimator: ValueAnimator? = null
 
+    private var bottomBarContainer: LinearLayout? = null
+    private var bottomBarBackground: GradientDrawable? = null
+    private var screenShareBtn: TextView? = null
+    private var muteBtn: TextView? = null
+    private var barStatusText: TextView? = null
+    private var collapseBtn: TextView? = null
+    private var isBarCollapsed: Boolean = false
+    private var isBarVisible: Boolean = false
+    private var lastScreenSharing: Boolean = false
+    private var lastMuted: Boolean = false
+    private var lastStatus: String? = null
+    private var controlCallbacks: OverlayControlCallbacks? = null
+
     private var confirmCardView: View? = null
+    private var highlightView: View? = null
+    private var highlightDismissRunnable: Runnable? = null
     private var activeConfirmDeferred: CompletableDeferred<Boolean>? = null
     private var countdownRunnable: Runnable? = null
 
@@ -60,9 +83,19 @@ class SafetyOverlayManager(
         mainHandler.post {
             activeConfirmDeferred?.complete(false)
             dismissConfirmCardInternal()
-            updatePillStateInternal(statusText = null, isActive = false)
+            dismissHighlightInternal()
+            if (isBarVisible) {
+                lastStatus = if (lastScreenSharing) "Sharing" else "Live"
+                barStatusText?.text = lastStatus
+            } else {
+                updatePillStateInternal(statusText = null, isActive = false)
+            }
             Toast.makeText(context, "NexTera stopped", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    fun setControlCallbacks(callbacks: OverlayControlCallbacks) {
+        controlCallbacks = callbacks
     }
 
     fun showKillSwitch() {
@@ -74,25 +107,129 @@ class SafetyOverlayManager(
     }
 
     /**
-     * Updates the overlay pill text and glow state.
-     * When [isActive] is false, stops all animation loops completely (zero idle battery drain).
+     * Shows or hides the collapsible bottom bar while Live Voice is running over other apps.
      */
+    fun updateVoiceBottomBar(
+        visible: Boolean,
+        isScreenSharing: Boolean,
+        isMuted: Boolean,
+        statusText: String?,
+    ) {
+        mainHandler.post {
+            isBarVisible = visible
+            lastScreenSharing = isScreenSharing
+            lastMuted = isMuted
+            lastStatus = statusText
+            if (visible) {
+                removeViewSafely(pillContainer)
+                pillContainer = null
+                pillStatusLabel = null
+                pillBackground = null
+                showOrUpdateBottomBarInternal()
+            } else {
+                stopGlowAnimation()
+                removeViewSafely(bottomBarContainer)
+                bottomBarContainer = null
+                bottomBarBackground = null
+                screenShareBtn = null
+                muteBtn = null
+                barStatusText = null
+                collapseBtn = null
+                showStopPillInternal()
+            }
+        }
+    }
+
     fun updatePillState(statusText: String?, isActive: Boolean) {
         mainHandler.post {
-            updatePillStateInternal(statusText, isActive)
+            lastStatus = statusText
+            if (isBarVisible && bottomBarContainer != null) {
+                barStatusText?.text = statusText ?: if (lastScreenSharing) "Sharing" else "Live"
+                if (isActive || lastScreenSharing) {
+                    bottomBarBackground?.let(::startGlowAnimation)
+                } else {
+                    stopGlowAnimation()
+                }
+            } else {
+                updatePillStateInternal(statusText, isActive)
+            }
         }
+    }
+
+    fun showHighlight(bounds: Rect, label: String? = null, durationMs: Long = 4_000L) {
+        mainHandler.post {
+            dismissHighlightInternal()
+            val pad = dp(6)
+            val left = (bounds.left - pad).coerceAtLeast(0)
+            val top = (bounds.top - pad).coerceAtLeast(0)
+            val width = (bounds.width() + pad * 2).coerceAtLeast(dp(32))
+            val height = (bounds.height() + pad * 2).coerceAtLeast(dp(32))
+
+            val ring = View(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(18).toFloat()
+                    setColor(Color.parseColor("#2600E5FF"))
+                    setStroke(dp(3), Color.parseColor("#00E5FF"))
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+
+            val params = WindowManager.LayoutParams(
+                width,
+                height,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = left
+                y = top
+            }
+
+            runCatching {
+                windowManager.addView(ring, params)
+                highlightView = ring
+                if (!label.isNullOrBlank()) {
+                    Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
+                }
+                val dismiss = Runnable { dismissHighlightInternal() }
+                highlightDismissRunnable = dismiss
+                mainHandler.postDelayed(dismiss, durationMs)
+            }.onFailure { error ->
+                Log.w(TAG, "Could not show highlight overlay: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun dismissHighlightInternal() {
+        highlightDismissRunnable?.let(mainHandler::removeCallbacks)
+        highlightDismissRunnable = null
+        removeViewSafely(highlightView)
+        highlightView = null
     }
 
     fun hideAll() {
         killSwitch.removeStopListener(stopListener)
         mainHandler.post {
             stopGlowAnimation()
+            dismissHighlightInternal()
             activeConfirmDeferred?.complete(false)
             dismissConfirmCardInternal()
             removeViewSafely(pillContainer)
             pillContainer = null
             pillStatusLabel = null
             pillBackground = null
+            isBarVisible = false
+            removeViewSafely(bottomBarContainer)
+            bottomBarContainer = null
+            bottomBarBackground = null
+            screenShareBtn = null
+            muteBtn = null
+            barStatusText = null
+            collapseBtn = null
             notificationManager.cancel(NOTIFICATION_ID)
         }
     }
@@ -125,8 +262,164 @@ class SafetyOverlayManager(
     }
 
     @SuppressLint("ClickableViewAccessibility")
+    private fun showOrUpdateBottomBarInternal() {
+        if (bottomBarContainer == null) {
+            val bg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(28).toFloat()
+                setColor(Color.parseColor("#E60B1020"))
+                setStroke(dp(2), Color.parseColor("#00B4D8"))
+            }
+            bottomBarBackground = bg
+
+            val screenBtn = makeBarButton("📺 Share") {
+                controlCallbacks?.onToggleScreenShare?.invoke()
+            }
+            screenShareBtn = screenBtn
+
+            val micBtn = makeBarButton("🎙 Mic") {
+                controlCallbacks?.onToggleMute?.invoke()
+            }
+            muteBtn = micBtn
+
+            val status = TextView(context).apply {
+                setTextColor(Color.parseColor("#DCE8FF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setPadding(dp(8), 0, dp(8), 0)
+                maxLines = 1
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            barStatusText = status
+
+            val collapse = makeBarButton("▾") {
+                isBarCollapsed = !isBarCollapsed
+                applyCollapseState()
+            }
+            collapseBtn = collapse
+
+            val stopBtn = TextView(context).apply {
+                text = "STOP"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                paint.isFakeBoldText = true
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(22).toFloat()
+                    setColor(Color.parseColor("#D32F2F"))
+                }
+                setOnClickListener {
+                    Log.i(TAG, "Kill switch triggered from bottom bar")
+                    killSwitch.triggerStop()
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+
+            val bar = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                background = bg
+                elevation = dp(10).toFloat()
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                addView(screenBtn)
+                addView(makeSpacer())
+                addView(micBtn)
+                addView(status)
+                addView(collapse)
+                addView(makeSpacer())
+                addView(stopBtn)
+            }
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                y = dp(34) // Above gesture nav bar
+            }
+
+            runCatching {
+                windowManager.addView(bar, params)
+                bottomBarContainer = bar
+            }.onFailure { error ->
+                Log.w(TAG, "Could not add voice bottom bar: ${error.javaClass.simpleName}")
+            }
+        }
+
+        screenShareBtn?.apply {
+            text = if (lastScreenSharing) "📺 Live" else "📺 Share"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(20).toFloat()
+                setColor(
+                    if (lastScreenSharing) Color.parseColor("#007A99") else Color.parseColor("#1E2942"),
+                )
+            }
+        }
+        muteBtn?.apply {
+            text = if (lastMuted) "🔇 Off" else "🎙 Mic"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(20).toFloat()
+                setColor(
+                    if (lastMuted) Color.parseColor("#6D2C2C") else Color.parseColor("#1E2942"),
+                )
+            }
+        }
+        barStatusText?.text = lastStatus ?: if (lastScreenSharing) "Sharing" else "Live"
+        applyCollapseState()
+        bottomBarBackground?.let(::startGlowAnimation)
+    }
+
+    private fun applyCollapseState() {
+        val vis = if (isBarCollapsed) View.GONE else View.VISIBLE
+        screenShareBtn?.visibility = vis
+        muteBtn?.visibility = vis
+        barStatusText?.visibility = View.VISIBLE
+        collapseBtn?.text = if (isBarCollapsed) "▴" else "▾"
+        bottomBarContainer?.let { bar ->
+            for (i in 0 until bar.childCount) {
+                val child = bar.getChildAt(i)
+                if (child !== barStatusText && child !== collapseBtn && child !== bar.getChildAt(bar.childCount - 1)) {
+                    child.visibility = vis
+                }
+            }
+            if (isBarCollapsed) {
+                barStatusText?.text = if (lastScreenSharing) "●" else "NexTera"
+            } else {
+                barStatusText?.text = lastStatus ?: if (lastScreenSharing) "Sharing" else "Live"
+            }
+        }
+    }
+
+    private fun makeBarButton(label: String, onClick: () -> Unit): TextView = TextView(context).apply {
+        text = label
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        gravity = Gravity.CENTER
+        setPadding(dp(11), dp(8), dp(11), dp(8))
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(20).toFloat()
+            setColor(Color.parseColor("#1E2942"))
+        }
+        setOnClickListener { onClick() }
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun makeSpacer(): View = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(6), 1)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
     private fun showStopPillInternal() {
-        if (pillContainer != null) return
+        if (pillContainer != null || isBarVisible) return
 
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -166,7 +459,6 @@ class SafetyOverlayManager(
             setPadding(dp(3), dp(3), dp(3), dp(3))
             background = bg
             elevation = dp(6).toFloat()
-            // Keep overlay hidden from accessibility tree / screen readers.
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             addView(statusLabel)
             addView(stopBadge)
@@ -180,11 +472,11 @@ class SafetyOverlayManager(
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            // Kept near top-right below status bar to stay clear of buttons/nav bars.
             gravity = Gravity.TOP or Gravity.END
             x = dp(10)
             y = dp(108)
         }
+        pillParams = params
 
         var downX = 0f
         var downY = 0f

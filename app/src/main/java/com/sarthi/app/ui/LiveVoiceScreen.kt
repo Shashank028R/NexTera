@@ -68,6 +68,7 @@ fun LiveVoiceScreen(
     taskInput: String,
     onTaskInputChanged: (String) -> Unit,
     onRunTask: () -> Unit,
+    onToggleScreenShare: () -> Unit,
     onResumeTask: () -> Unit,
     onDiscardPausedTask: () -> Unit,
     onToggleMute: () -> Unit,
@@ -77,7 +78,6 @@ fun LiveVoiceScreen(
 ) {
     val visualState = resolveVisualState(voiceState, taskState)
     var showKeyboardInput by remember { mutableStateOf(false) }
-    var screenShareNotice by remember { mutableStateOf(false) }
     val captionScroll = rememberScrollState()
 
     val (glowPrimaryTarget, glowSecondaryTarget) = when (visualState) {
@@ -203,6 +203,7 @@ fun LiveVoiceScreen(
                     Text(
                         text = buildString {
                             append(visualState.label)
+                            if (voiceState.isScreenSharing) append(" • Screen live")
                             if (voiceState.isMuted) append(" • Muted")
                             if (voiceState.hasResumptionHandle) append(" • Saved")
                         },
@@ -247,21 +248,6 @@ fun LiveVoiceScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                    }
-                }
-
-                if (screenShareNotice) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Surface(
-                        color = Color(0xFF1A2235),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(
-                            text = "Screen share / vision arrives in Phase 7.",
-                            color = Color(0xFFD5E1F5),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        )
                     }
                 }
 
@@ -353,10 +339,10 @@ fun LiveVoiceScreen(
                     onClick = { showKeyboardInput = !showKeyboardInput },
                 )
                 RoundControlButton(
-                    symbol = "📱",
-                    label = "Screen",
-                    containerColor = if (screenShareNotice) glowPrimary.copy(alpha = 0.45f) else Color(0xFF1E2638),
-                    onClick = { screenShareNotice = !screenShareNotice },
+                    symbol = "📺",
+                    label = if (voiceState.isScreenSharing) "Sharing" else "Screen",
+                    containerColor = if (voiceState.isScreenSharing) Color(0xFF007A99) else Color(0xFF1E2638),
+                    onClick = onToggleScreenShare,
                 )
                 RoundControlButton(
                     symbol = "✕",

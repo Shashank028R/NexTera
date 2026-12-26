@@ -40,6 +40,8 @@ class LiveProtocolTest {
             .map { it.jsonObject["name"]!!.jsonPrimitive.content }
             .toSet()
         assertEquals(LiveProtocol.liveToolNames, toolNames)
+        assertTrue(toolNames.contains("read_notifications"))
+        assertTrue(toolNames.contains("screenshot"))
     }
 
     @Test
@@ -57,6 +59,15 @@ class LiveProtocolTest {
             .jsonObject["audio"]!!.jsonObject
         assertEquals("AAAA", audio["data"]!!.jsonPrimitive.content)
         assertEquals("audio/pcm;rate=16000", audio["mimeType"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun videoFrameUsesJpegMimeType() {
+        val raw = LiveProtocol.buildVideoFrameMessage("BBBB")
+        val video = json.parseToJsonElement(raw).jsonObject["realtimeInput"]!!
+            .jsonObject["video"]!!.jsonObject
+        assertEquals("BBBB", video["data"]!!.jsonPrimitive.content)
+        assertEquals("image/jpeg", video["mimeType"]!!.jsonPrimitive.content)
     }
 
     @Test
@@ -127,5 +138,24 @@ class LiveProtocolTest {
         assertEquals("fc1", fr["id"]!!.jsonPrimitive.content)
         assertEquals("start_task", fr["name"]!!.jsonPrimitive.content)
         assertEquals("started", fr["response"]!!.jsonObject["status"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun typeTextAllowsEmptyStringForClearingTextbox() {
+        val action = ToolDeclarations.parseAction(
+            "type_text",
+            buildJsonObject {
+                put("id", 7)
+                put("text", "")
+            },
+        )
+        assertEquals(com.sarthi.app.safety.AgentAction.TypeText(7, ""), action)
+    }
+
+    @Test
+    fun liveInstructionsAllowOnScreenActionsWhileSharing() {
+        assertTrue(LiveProtocol.LIVE_SYSTEM_INSTRUCTION.contains("start_task(goal)"))
+        assertTrue(LiveProtocol.LIVE_SYSTEM_INSTRUCTION.contains("clearing/removing/deleting text"))
+        assertTrue(LiveProtocol.LIVE_SYSTEM_INSTRUCTION.contains("NEVER refuse safe on-screen requests"))
     }
 }

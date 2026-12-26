@@ -93,6 +93,7 @@ private data class GeminiErrorBody(
 class GeminiRestClient(
     private val baseUrl: String = DEFAULT_BASE_URL,
     private val client: OkHttpClient = defaultOkHttpClient(),
+    private val thinkingLevelOverride: String? = null,
 ) : GeminiPlannerClient {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -299,12 +300,20 @@ class GeminiRestClient(
         }
     }
 
-    private fun preferredThinkingLevel(model: String): String? = when {
-        model.startsWith("gemini-3.5-flash-lite") -> "minimal"
-        model.startsWith("gemini-3.6-flash") -> "minimal"
-        model.startsWith("gemini-3.8") -> "low"
-        model.startsWith("gemini-4") -> "low"
-        else -> null
+    private fun preferredThinkingLevel(model: String): String? {
+        val requested = thinkingLevelOverride?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val supportsThinking = model.startsWith("gemini-3.5") ||
+            model.startsWith("gemini-3.6") ||
+            model.startsWith("gemini-3.8") ||
+            model.startsWith("gemini-4")
+        if (!supportsThinking) return null
+
+        val chosen = requested ?: DEFAULT_THINKING_LEVEL
+        // gemini-3.8 and gemini-4 reject "minimal" with HTTP 400; clamp safely to "low".
+        if (chosen == "minimal" && (model.startsWith("gemini-3.8") || model.startsWith("gemini-4"))) {
+            return "low"
+        }
+        return chosen.takeIf { it in setOf("minimal", "low", "medium", "high") } ?: DEFAULT_THINKING_LEVEL
     }
 
     private fun formatHttpError(code: Int, bodyString: String): String {
@@ -342,6 +351,7 @@ class GeminiRestClient(
         const val DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com"
         const val DEFAULT_PLANNER_MODEL = "gemini-3.5-flash-lite"
         const val FALLBACK_PLANNER_MODEL = "gemini-3.8-flash"
+        const val DEFAULT_THINKING_LEVEL = "medium"
         const val API_KEY_HEADER = "x-goog-api-key"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 

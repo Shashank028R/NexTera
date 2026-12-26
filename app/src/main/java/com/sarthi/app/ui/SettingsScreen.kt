@@ -45,6 +45,7 @@ fun SettingsScreen(
     onFallbackModelChanged: (String) -> Unit,
     onLiveModelChanged: (String) -> Unit,
     onLiveVoiceNameChanged: (String) -> Unit,
+    onThinkingLevelChanged: (String) -> Unit,
     onSaveModels: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -261,6 +262,27 @@ fun SettingsScreen(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Text(preset, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    Text(
+                        "Thinking level (higher = smarter logic, slightly slower): ${uiState.thinkingLevel}",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (level in listOf("low", "medium", "high")) {
+                            OutlinedButton(
+                                onClick = { onThinkingLevelChanged(level) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    if (uiState.thinkingLevel == level) "✓ $level" else level,
+                                    maxLines = 1,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
                             }
                         }
                     }

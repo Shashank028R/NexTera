@@ -19,6 +19,9 @@ enum class ScrollDirection {
 
 sealed class AgentAction {
     data object ReadScreen : AgentAction()
+    data object ReadNotifications : AgentAction()
+    data object Screenshot : AgentAction()
+    data class Highlight(val id: Int, val label: String? = null) : AgentAction()
     data class Tap(val id: Int) : AgentAction()
     data class LongPress(val id: Int) : AgentAction()
     data class TypeText(val id: Int, val text: String) : AgentAction()
@@ -37,6 +40,9 @@ sealed class AgentAction {
 
     fun describeForUser(): String = when (this) {
         ReadScreen -> "Read screen"
+        ReadNotifications -> "Read active notifications"
+        Screenshot -> "Capture screen image"
+        is Highlight -> "Highlight item #$id${label?.let { " ($it)" }.orEmpty()}"
         is Tap -> "Tap item #$id"
         is LongPress -> "Long-press item #$id"
         is TypeText -> "Type text into item #$id (${text.length} chars)"

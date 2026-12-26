@@ -20,6 +20,9 @@ object ToolDeclarations {
 
     val allToolNames: Set<String> = setOf(
         "read_screen",
+        "read_notifications",
+        "screenshot",
+        "highlight",
         "tap",
         "long_press",
         "type_text",
@@ -46,6 +49,29 @@ object ToolDeclarations {
                 putJsonArray("functionDeclarations") {
                     add(noArgTool("read_screen", "Read the current visible screen as compact JSON with node ids, labels, bounds, and flags."))
                     add(
+                        noArgTool(
+                            "read_notifications",
+                            "Read active phone notifications as sanitized JSON (app, title, text). Protected banking/UPI/password notifications and OTP/PIN codes are automatically hidden.",
+                        ),
+                    )
+                    add(
+                        noArgTool(
+                            "screenshot",
+                            "Capture a downscaled JPEG screenshot ONLY when the node tree is insufficient (e.g., images, charts, unlabeled icons) or the user asks what is on screen. Blocked in banking/UPI/password apps.",
+                        ),
+                    )
+                    add(
+                        tool(
+                            name = "highlight",
+                            description = "Circle/highlight a UI element on screen WITHOUT tapping it (use when user asks 'show me where').",
+                            properties = mapOf(
+                                "id" to intProp("Element id from the latest screen JSON."),
+                                "label" to stringProp("Optional short label shown beside the highlight."),
+                            ),
+                            required = listOf("id"),
+                        ),
+                    )
+                    add(
                         tool(
                             name = "tap",
                             description = "Tap a UI element by its node id from the latest read_screen result.",
@@ -64,10 +90,10 @@ object ToolDeclarations {
                     add(
                         tool(
                             name = "type_text",
-                            description = "Type text into an editable field by its node id. Never used for password/OTP/PIN fields.",
+                            description = "Type text into an editable field by its node id. Pass an empty string \"\" to clear all text from the field. Never used for password/OTP/PIN fields.",
                             properties = mapOf(
                                 "id" to intProp("Editable element id from the latest screen JSON."),
-                                "text" to stringProp("Text to enter."),
+                                "text" to stringProp("Text to enter, or empty string \"\" to clear the field."),
                             ),
                             required = listOf("id", "text"),
                         ),
@@ -157,6 +183,13 @@ object ToolDeclarations {
 
     fun parseAction(name: String, args: JsonObject): AgentAction? = when (name) {
         "read_screen" -> AgentAction.ReadScreen
+        "read_notifications" -> AgentAction.ReadNotifications
+        "screenshot" -> AgentAction.Screenshot
+        "highlight" -> {
+            val id = args.intArg("id")?.takeIf { it > 0 } ?: return null
+            val label = args.stringArg("label")?.trim()?.takeIf { it.isNotEmpty() }
+            AgentAction.Highlight(id, label)
+        }
         "tap" -> args.intArg("id")?.takeIf { it > 0 }?.let { AgentAction.Tap(it) }
         "long_press" -> args.intArg("id")?.takeIf { it > 0 }?.let { AgentAction.LongPress(it) }
         "type_text" -> {

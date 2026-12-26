@@ -8,18 +8,26 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import java.io.ByteArrayOutputStream
+import com.sarthi.app.notifications.NexTeraNotificationListenerService
 import com.sarthi.app.safety.ActionResult
 import com.sarthi.app.safety.AgentAction
 import com.sarthi.app.safety.KillSwitchController
 import com.sarthi.app.safety.NodeTargetInfo
+import com.sarthi.app.safety.OverlayControlCallbacks
+import com.sarthi.app.safety.SafetyContext
+import com.sarthi.app.safety.SafetyDecision
 import com.sarthi.app.safety.SafetyGate
 import com.sarthi.app.safety.SafetyOverlayManager
 import com.sarthi.app.safety.ScrollDirection
@@ -60,6 +68,9 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
     private var lastForegroundPackage: String = ""
 
     @Volatile
+    private var lastScreenshotAtMs: Long = 0L
+
+    @Volatile
     private var ignoreUserTouchUntilMs: Long = 0L
 
     @Volatile
@@ -82,6 +93,7 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
         blockedPackagesStore = SharedPreferencesBlockedPackagesStore.create(this)
         safetyGate = SafetyGate(blockedPackagesStore)
         overlayManager = SafetyOverlayManager(this, killSwitch)
+        pendingOverlayCallbacks?.let { overlayManager.setControlCallbacks(it) }
         actionExecutor = ActionExecutor(
             backend = this,
             safetyGate = safetyGate,
@@ -241,6 +253,9 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
         return screenReader.encode(indexed.dump)
     }
 
+    override fun readNotificationsJson(): ActionResult =
+        NexTeraNotificationListenerService.readActiveNotificationsJson(this)
+
     override fun lookupFreshTarget(id: Int): TargetLookupResult {
         val ref = indexedNodes[id]
             ?: return TargetLookupResult.Missing("Target id $id not found. Run read_screen/dump first.")
@@ -292,6 +307,146 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
         return matches.firstOrNull { it.label.lowercase(Locale.ROOT) == query }
             ?: matches.firstOrNull { it.label.lowercase(Locale.ROOT).startsWith(query) }
             ?: matches.firstOrNull { it.label.lowercase(Locale.ROOT).contains(query) }
+    }
+
+    override suspend fun performScreenshot(): ActionResult {
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastScreenshotAtMs
+        if (elapsed in 0 until SCREENSHOT_MIN_INTERVAL_MS) {
+            val waitSec = ((SCREENSHOT_MIN_INTERVAL_MS - elapsed) + 999L) / 1000L
+            return ActionResult.Error("Screenshot rate-limited; wait ${waitSec}s and try again.")
+        }
+
+        if (::overlayManager.isInitialized) {
+            overlayManager.updatePillState("📷 Screenshot", isActive = true)
+        }
+
+        return try {
+            val base64Jpeg = captureDownscaledJpegInMemory()
+            lastScreenshotAtMs = System.currentTimeMillis()
+            base64Jpeg
+        } finally {
+            if (::overlayManager.isInitialized) {
+                overlayManager.updatePillState(null, isActive = false)
+            }
+        }
+    }
+
+    /**
+     * Captures a single in-memory downscaled JPEG frame for Live screen sharing
+     * or the Live `screenshot` tool without flickering the floating bottom bar.
+     * Still enforces SafetyGate (blocks banking/UPI/password-manager apps) and rate limiting.
+     */
+    suspend fun captureScreenFrameForLive(): ActionResult {
+        if (!::safetyGate.isInitialized) {
+            return ActionResult.Error("AccessibilityService is not initialized.")
+        }
+        val fgPkg = currentForegroundPackage()
+        val fgLabel = appLabelForPackage(fgPkg)
+        val decision = safetyGate.evaluate(
+            AgentAction.Screenshot,
+            SafetyContext(
+                foregroundPackage = fgPkg,
+                foregroundAppLabel = fgLabel,
+                screenSummaryText = "",
+            ),
+        )
+        if (decision is SafetyDecision.Block) {
+            return ActionResult.Blocked(decision.reason)
+        }
+        if (decision is SafetyDecision.Confirm) {
+            return ActionResult.Blocked(decision.reason)
+        }
+
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastScreenshotAtMs
+        if (elapsed in 0 until SCREENSHOT_MIN_INTERVAL_MS) {
+            val waitSec = ((SCREENSHOT_MIN_INTERVAL_MS - elapsed) + 999L) / 1000L
+            return ActionResult.Error("Screenshot rate-limited; wait ${waitSec}s and try again.")
+        }
+
+        val result = captureDownscaledJpegInMemory()
+        lastScreenshotAtMs = System.currentTimeMillis()
+        return result
+    }
+
+    private suspend fun captureDownscaledJpegInMemory(): ActionResult = suspendCancellableCoroutine { cont ->
+        takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            mainExecutor,
+            object : TakeScreenshotCallback {
+                override fun onSuccess(screenshotResult: ScreenshotResult) {
+                    val hardwareBuffer = screenshotResult.hardwareBuffer
+                    var rawBitmap: Bitmap? = null
+                    var scaledBitmap: Bitmap? = null
+                    try {
+                        rawBitmap = Bitmap.wrapHardwareBuffer(hardwareBuffer, screenshotResult.colorSpace)
+                            ?.copy(Bitmap.Config.ARGB_8888, false)
+                        if (rawBitmap == null) {
+                            if (cont.isActive) cont.resume(ActionResult.Error("Failed to decode screenshot bitmap."))
+                            return
+                        }
+                        val maxSide = maxOf(rawBitmap.width, rawBitmap.height)
+                        scaledBitmap = if (maxSide > MAX_SCREENSHOT_DIMENSION) {
+                            val ratio = MAX_SCREENSHOT_DIMENSION.toFloat() / maxSide.toFloat()
+                            Bitmap.createScaledBitmap(
+                                rawBitmap,
+                                (rawBitmap.width * ratio).toInt().coerceAtLeast(1),
+                                (rawBitmap.height * ratio).toInt().coerceAtLeast(1),
+                                true,
+                            )
+                        } else {
+                            rawBitmap
+                        }
+                        val out = ByteArrayOutputStream()
+                        scaledBitmap.compress(Bitmap.CompressFormat.JPEG, SCREENSHOT_JPEG_QUALITY, out)
+                        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                        Log.i(TAG, "Screenshot captured in-memory (${b64.length} b64 chars)")
+                        if (cont.isActive) {
+                            cont.resume(ActionResult.Success("Screenshot captured", data = b64))
+                        }
+                    } catch (e: Exception) {
+                        if (cont.isActive) {
+                            cont.resume(ActionResult.Error("Screenshot processing error: ${e.javaClass.simpleName}"))
+                        }
+                    } finally {
+                        if (scaledBitmap !== rawBitmap) scaledBitmap?.recycle()
+                        rawBitmap?.recycle()
+                        hardwareBuffer.close()
+                    }
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    val message = when (errorCode) {
+                        ERROR_TAKE_SCREENSHOT_SECURE_WINDOW ->
+                            "Cannot take screenshot: this screen is protected (FLAG_SECURE)."
+                        ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT ->
+                            "Screenshot rate-limited by Android. Wait a moment and try again."
+                        ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS ->
+                            "Screenshot unavailable: Accessibility permission required."
+                        else -> "Screenshot failed (error code $errorCode)."
+                    }
+                    Log.w(TAG, "takeScreenshot failed: code=$errorCode")
+                    if (cont.isActive) cont.resume(ActionResult.Error(message))
+                }
+            },
+        )
+    }
+
+    override suspend fun performHighlight(id: Int, label: String?): ActionResult {
+        val ref = indexedNodes[id] ?: return ActionResult.Error("Target id $id not found.")
+        if (!ref.node.refresh()) {
+            return ActionResult.Error("Target id $id no longer exists on screen.")
+        }
+        val rect = Rect()
+        ref.node.getBoundsInScreen(rect)
+        if (rect.width() <= 0 || rect.height() <= 0) {
+            return ActionResult.Error("Target #$id has invalid bounds.")
+        }
+        if (::overlayManager.isInitialized) {
+            overlayManager.showHighlight(rect, label)
+        }
+        return ActionResult.Success("Highlighted #$id${label?.let { " ($it)" }.orEmpty()}")
     }
 
     override suspend fun performTap(id: Int): ActionResult {
@@ -391,7 +546,12 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
         val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (ok) {
             lastTypedNodeId = id
-            return ActionResult.Success("Typed text into #$id (${text.length} chars)")
+            val msg = if (text.isEmpty()) {
+                "Cleared text in #$id"
+            } else {
+                "Typed text into #$id (${text.length} chars)"
+            }
+            return ActionResult.Success(msg)
         }
         return ActionResult.Error("ACTION_SET_TEXT failed on #$id")
     }
@@ -490,9 +650,10 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
         val action = when (page.trim().lowercase(Locale.ROOT)) {
             "wifi", "wi-fi" -> Settings.ACTION_WIFI_SETTINGS
             "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
-            "display" -> Settings.ACTION_DISPLAY_SETTINGS
-            "sound", "sounds" -> Settings.ACTION_SOUND_SETTINGS
-            "battery" -> Intent.ACTION_POWER_USAGE_SUMMARY
+            "display", "brightness" -> Settings.ACTION_DISPLAY_SETTINGS
+            "dark", "night", "dark_theme", "dark_mode" -> Settings.ACTION_DISPLAY_SETTINGS
+            "sound", "sounds", "volume" -> Settings.ACTION_SOUND_SETTINGS
+            "battery", "power" -> Intent.ACTION_POWER_USAGE_SUMMARY
             "apps", "applications" -> Settings.ACTION_APPLICATION_SETTINGS
             "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
             "security" -> Settings.ACTION_SECURITY_SETTINGS
@@ -500,17 +661,34 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             "notifications" -> Settings.ACTION_APP_NOTIFICATION_SETTINGS
             "storage" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
             "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
-            "network", "wireless" -> Settings.ACTION_WIRELESS_SETTINGS
-            "date" -> Settings.ACTION_DATE_SETTINGS
-            "language" -> Settings.ACTION_LOCALE_SETTINGS
+            "network", "wireless", "internet" -> Settings.ACTION_WIRELESS_SETTINGS
+            "mobile", "data", "cellular" -> Settings.ACTION_DATA_ROAMING_SETTINGS
+            "nfc" -> Settings.ACTION_NFC_SETTINGS
+            "airplane", "aeroplane" -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
+            "hotspot", "tether", "tethering" -> Settings.ACTION_WIRELESS_SETTINGS
+            "date", "time" -> Settings.ACTION_DATE_SETTINGS
+            "language", "locale" -> Settings.ACTION_LOCALE_SETTINGS
+            "keyboard", "input" -> Settings.ACTION_INPUT_METHOD_SETTINGS
+            "about", "device" -> Settings.ACTION_DEVICE_INFO_SETTINGS
+            "developer", "dev" -> Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+            "cast" -> Settings.ACTION_CAST_SETTINGS
+            "accounts", "sync" -> Settings.ACTION_SYNC_SETTINGS
+            "vpn" -> Settings.ACTION_VPN_SETTINGS
+            "dnd", "do_not_disturb" -> Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS
             else -> Settings.ACTION_SETTINGS
         }
         val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching {
             startActivity(intent)
             ActionResult.Success("Opened Settings ($page)")
-        }.getOrElse { error ->
-            ActionResult.Error("Failed to open Settings ($page): ${error.message ?: error.javaClass.simpleName}")
+        }.getOrElse {
+            // Fallback to main Settings if a device lacks a specific page (e.g. NFC).
+            runCatching {
+                startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                ActionResult.Success("Specific \"$page\" page unavailable on this device; opened Settings home.")
+            }.getOrElse { error ->
+                ActionResult.Error("Failed to open Settings ($page): ${error.message ?: error.javaClass.simpleName}")
+            }
         }
     }
 
@@ -648,9 +826,15 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
     companion object {
         private const val TAG = "Sarthi"
         private const val MAX_TREE_DEPTH = 40
+        private const val SCREENSHOT_MIN_INTERVAL_MS = 1_100L
+        private const val MAX_SCREENSHOT_DIMENSION = 1024
+        private const val SCREENSHOT_JPEG_QUALITY = 70
 
         @Volatile
         private var instance: SarthiAccessibilityService? = null
+
+        @Volatile
+        private var pendingOverlayCallbacks: OverlayControlCallbacks? = null
 
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
@@ -662,6 +846,39 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
 
         fun triggerKillSwitch() {
             instance?.killSwitch?.triggerStop()
+        }
+
+        fun setOverlayControlCallbacks(callbacks: OverlayControlCallbacks) {
+            pendingOverlayCallbacks = callbacks
+            instance?.let { service ->
+                if (service::overlayManager.isInitialized) {
+                    service.overlayManager.setControlCallbacks(callbacks)
+                }
+            }
+        }
+
+        fun updateVoiceBottomBar(
+            visible: Boolean,
+            isScreenSharing: Boolean,
+            isMuted: Boolean,
+            statusText: String?,
+        ) {
+            instance?.let { service ->
+                if (service::overlayManager.isInitialized) {
+                    service.overlayManager.updateVoiceBottomBar(
+                        visible = visible,
+                        isScreenSharing = isScreenSharing,
+                        isMuted = isMuted,
+                        statusText = statusText,
+                    )
+                }
+            }
+        }
+
+        suspend fun captureScreenFrameForLive(): ActionResult {
+            val service = instance
+                ?: return ActionResult.Error("AccessibilityService is not connected. Enable NexTera in Accessibility settings.")
+            return service.captureScreenFrameForLive()
         }
 
         fun updateOverlayPill(statusText: String?, isActive: Boolean) {

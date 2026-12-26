@@ -33,9 +33,12 @@ interface ActionBackend {
     fun appLabelForPackage(packageName: String): String
     fun currentScreenSummaryText(): String
     fun readScreenJson(): String
+    fun readNotificationsJson(): ActionResult = ActionResult.Error("Notification reading not supported.")
     fun lookupFreshTarget(id: Int): TargetLookupResult
     fun resolveLauncherApp(name: String): ResolvedAppInfo?
 
+    suspend fun performScreenshot(): ActionResult = ActionResult.Error("Screenshot not supported.")
+    suspend fun performHighlight(id: Int, label: String?): ActionResult = ActionResult.Error("Highlight not supported.")
     suspend fun performTap(id: Int): ActionResult
     suspend fun performLongPress(id: Int): ActionResult
     suspend fun performTypeText(id: Int, text: String): ActionResult
@@ -94,6 +97,7 @@ class ActionExecutor(
 
         // Re-check node target freshness BEFORE SafetyGate and BEFORE acting.
         val targetInfo = when (action) {
+            is AgentAction.Highlight -> lookupOrError(action.id)
             is AgentAction.Tap -> lookupOrError(action.id)
             is AgentAction.LongPress -> lookupOrError(action.id)
             is AgentAction.TypeText -> lookupOrError(action.id)
@@ -172,6 +176,9 @@ class ActionExecutor(
 
     private suspend fun dispatch(action: AgentAction, resolvedApp: ResolvedAppInfo?): ActionResult {
         return when (action) {
+            AgentAction.ReadNotifications -> backend.readNotificationsJson()
+            AgentAction.Screenshot -> backend.performScreenshot()
+            is AgentAction.Highlight -> backend.performHighlight(action.id, action.label)
             is AgentAction.Tap -> backend.performTap(action.id)
             is AgentAction.LongPress -> backend.performLongPress(action.id)
             is AgentAction.TypeText -> backend.performTypeText(action.id, action.text)

@@ -36,11 +36,19 @@ class SafetyGate(
         val fgPkg = context.foregroundPackage.trim()
         val appLabel = context.foregroundAppLabel.ifBlank { fgPkg.ifBlank { "Current app" } }
 
-        // 1. BLOCK: Any action inside banking, UPI, or password-manager apps.
+        // 1. BLOCK: Any action inside banking, UPI, or password-manager apps (including screenshot & highlight).
         if (fgPkg in blockedPackages) {
             return SafetyDecision.Block(
                 "Blocked: actions inside $appLabel ($fgPkg) are prohibited for safety.",
             )
+        }
+
+        // Screenshot, visual highlight, and notification reads are allowed outside blocked apps (never mutate app state).
+        if (action is AgentAction.Screenshot ||
+            action is AgentAction.Highlight ||
+            action is AgentAction.ReadNotifications
+        ) {
+            return SafetyDecision.Allow
         }
 
         // 1b. BLOCK: Opening a banking, UPI, or password-manager app directly.

@@ -16,14 +16,16 @@ import org.junit.Test
 class ToolDeclarationsTest {
 
     @Test
-    fun declaresAllToolsExceptScreenshot() {
+    fun declaresAllToolsIncludingScreenshotAndHighlight() {
         val decls = ToolDeclarations.buildToolsJson()[0]
             .jsonObject["functionDeclarations"]!!
             .jsonArray
         val names = decls.map { it.jsonObject["name"]!!.jsonPrimitive.content }.toSet()
 
         assertEquals(ToolDeclarations.allToolNames, names)
-        assertFalse(names.contains("screenshot"))
+        assertTrue(names.contains("read_notifications"))
+        assertTrue(names.contains("screenshot"))
+        assertTrue(names.contains("highlight"))
         assertTrue(names.contains("tap"))
         assertTrue(names.contains("done"))
     }
@@ -31,6 +33,7 @@ class ToolDeclarationsTest {
     @Test
     fun parsesValidAndInvalidToolArguments() {
         assertEquals(AgentAction.ReadScreen, ToolDeclarations.parseAction("read_screen", buildJsonObject {}))
+        assertEquals(AgentAction.ReadNotifications, ToolDeclarations.parseAction("read_notifications", buildJsonObject {}))
         assertEquals(AgentAction.Tap(4), ToolDeclarations.parseAction("tap", buildJsonObject { put("id", 4) }))
         assertNull(ToolDeclarations.parseAction("tap", buildJsonObject { put("id", 0) }))
         assertEquals(
