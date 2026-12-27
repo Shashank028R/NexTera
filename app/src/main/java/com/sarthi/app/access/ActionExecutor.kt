@@ -2,6 +2,9 @@ package com.sarthi.app.access
 
 import com.sarthi.app.safety.ActionResult
 import com.sarthi.app.safety.AgentAction
+import com.sarthi.app.safety.ApprovalFingerprint
+import com.sarthi.app.safety.ApprovalKind
+import com.sarthi.app.safety.ApprovalToken
 import com.sarthi.app.safety.KillSwitchController
 import com.sarthi.app.safety.NodeTargetInfo
 import com.sarthi.app.safety.SafetyContext
@@ -32,6 +35,8 @@ interface ActionBackend {
     fun currentForegroundPackage(): String
     fun appLabelForPackage(packageName: String): String
     fun currentScreenSummaryText(): String
+    fun currentMessageRecipient(): String? = null
+    fun currentMessageDraftText(): String? = null
     fun readScreenJson(): String
     fun readNotificationsJson(): ActionResult = ActionResult.Error("Notification reading not supported.")
     fun lookupFreshTarget(id: Int): TargetLookupResult
@@ -68,6 +73,8 @@ class ActionExecutor(
     private val safetyGate: SafetyGate,
     private val killSwitch: KillSwitchController,
     private val confirmationHandler: suspend (SafetyDecision.Confirm) -> Boolean,
+    private val confirmTokenHandler: (suspend (SafetyDecision.Confirm) -> ApprovalToken?)? = null,
+    private val tokenValidator: ((ApprovalToken?, String) -> Boolean)? = null,
     private val logEvent: (String) -> Unit = {},
 ) {
     suspend fun execute(action: AgentAction): ActionResult {
@@ -150,6 +157,8 @@ class ActionExecutor(
         val callLabel = resolvedCall?.let {
             if (!it.name.isNullOrBlank()) "${it.name} (${it.number})" else it.number
         }
+        val initialMessageRecipient = backend.currentMessageRecipient()
+        val initialMessageDraft = backend.currentMessageDraftText()
 
         val safetyContext = SafetyContext(
             foregroundPackage = fgPkg,
@@ -158,6 +167,9 @@ class ActionExecutor(
             resolvedAppPackage = resolvedApp?.packageName,
             resolvedAppLabel = resolvedApp?.label,
             resolvedCallLabel = callLabel,
+            resolvedCallNumber = resolvedCall?.number,
+            messageRecipient = initialMessageRecipient,
+            messageDraftText = initialMessageDraft,
             screenSummaryText = backend.currentScreenSummaryText(),
         )
 
@@ -168,11 +180,23 @@ class ActionExecutor(
             }
 
             is SafetyDecision.Confirm -> {
-                logEvent("Action CONFIRM requested: ${action.javaClass.simpleName}")
-                val approved = try {
-                    confirmationHandler(decision)
-                } catch (_: CancellationException) {
-                    return ActionResult.Cancelled("Stopped by kill switch.")
+                logEvent("Action CONFIRM requested: ${action.javaClass.simpleName} voiceEligible=${decision.voiceApprovalEligible}")
+                val approvedToken: ApprovalToken?
+                val approved: Boolean
+                if (confirmTokenHandler != null) {
+                    approvedToken = try {
+                        confirmTokenHandler.invoke(decision)
+                    } catch (_: CancellationException) {
+                        return ActionResult.Cancelled("Stopped by kill switch.")
+                    }
+                    approved = approvedToken != null
+                } else {
+                    approvedToken = null
+                    approved = try {
+                        confirmationHandler(decision)
+                    } catch (_: CancellationException) {
+                        return ActionResult.Cancelled("Stopped by kill switch.")
+                    }
                 }
                 if (killSwitch.isCancelledSince(startGeneration)) {
                     return ActionResult.Cancelled("Stopped by kill switch.")
@@ -181,11 +205,49 @@ class ActionExecutor(
                     logEvent("Action DENIED: ${action.javaClass.simpleName}")
                     return ActionResult.Denied("User denied or timed out: ${decision.actionSummary}")
                 }
-                // Re-verify target still exists after user confirmed (UI may have changed during 30s).
+                // Re-verify target still exists after user confirmed (UI may have changed during readout/wait).
                 if (resolvedTarget != null) {
                     val recheck = backend.lookupFreshTarget(resolvedTarget.id)
                     if (recheck is TargetLookupResult.Missing) {
                         return ActionResult.Error(recheck.error)
+                    }
+                }
+                // Phase 17: Verify single-use approval token & exact fingerprint (recipient/number/text unchanged).
+                if (decision.approvalKind == ApprovalKind.MESSAGE || decision.approvalKind == ApprovalKind.CALL) {
+                    val freshRecipient = if (decision.approvalKind == ApprovalKind.CALL) {
+                        callLabel ?: backend.currentMessageRecipient()
+                    } else {
+                        backend.currentMessageRecipient()
+                    }
+                    val freshAppOrNumber = if (decision.approvalKind == ApprovalKind.CALL) {
+                        resolvedCall?.number ?: decision.appOrNumber
+                    } else {
+                        backend.appLabelForPackage(backend.currentForegroundPackage())
+                    }
+                    val freshDraft = if (decision.approvalKind == ApprovalKind.MESSAGE) {
+                        backend.currentMessageDraftText()
+                    } else {
+                        null
+                    }
+                    val freshFingerprint = ApprovalFingerprint.compute(
+                        kind = decision.approvalKind,
+                        packageName = if (decision.approvalKind == ApprovalKind.CALL && action is AgentAction.CallContact) {
+                            "phone"
+                        } else {
+                            backend.currentForegroundPackage()
+                        },
+                        recipient = freshRecipient,
+                        appOrNumber = freshAppOrNumber,
+                        messageText = freshDraft,
+                        actionSummary = decision.actionSummary,
+                    )
+                    if (decision.fingerprint.isNotBlank() && freshFingerprint != decision.fingerprint) {
+                        logEvent("Action DENIED: fingerprint mismatch after approval")
+                        return ActionResult.Denied("Recipient, number, or message text changed after approval — please re-approve.")
+                    }
+                    if (tokenValidator != null && !tokenValidator.invoke(approvedToken, freshFingerprint)) {
+                        logEvent("Action DENIED: approval token invalid, expired, or already used")
+                        return ActionResult.Denied("Approval token expired, already used, or details changed — please re-approve.")
                     }
                 }
             }

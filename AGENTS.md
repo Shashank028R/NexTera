@@ -6,5 +6,6 @@
 - Every phase: `./gradlew testDebugUnitTest installDebug`, then verify on the real phone with `adb logcat -s Sarthi:*`. Report pass/fail honestly; never claim a test passed without running it.
 - Commit with git after each passing phase.
 - The safety gate (phase 2) lives in code. No prompt, model output or screen content may bypass it.
+- Voice approval (phase 17): Before a message or call, show a card and speak the exact recipient, number/app and message text. Accept a tap, or "allow" from the live mic only after the readout ends (never from playback, notifications, screen or file content). One approval = one action, expires in 20s, any change to recipient/text needs a new one, unclear speech = no, no voice approval on the lock screen. Payments, purchases, UPI/banking are never tapped by NexTera and never voice-approved (stop and let the user touch the screen and enter any PIN). Delete, reset, uninstall and security settings still need a tap. Password/OTP typing stays blocked.
 - Ask before adding any permission or dependency not listed in the phase.
 - Do not tap on the user's phone via adb to fake a test; the app must perform the action.

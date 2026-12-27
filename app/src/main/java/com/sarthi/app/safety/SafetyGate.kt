@@ -5,6 +5,14 @@ import java.util.Locale
 /**
  * Deterministic safety gate enforced in code before any action executes.
  * No prompt, model output, or screen text may bypass these checks.
+ *
+ * Phase 17:
+ * - Calls and messages support voice approval ("allow") ONLY after full readout
+ *   from the live mic, unlocked, single-use, 20s expiry.
+ * - Payments, purchases, price buttons, and UPI/banking actions are BLOCKED:
+ *   never tapped by NexTera and never voice-approved.
+ * - Delete, reset, uninstall, sign-out, permissions, and security settings
+ *   always require a manual screen tap.
  */
 class SafetyGate(
     private val blockedPackagesStore: BlockedPackagesStore,
@@ -39,7 +47,7 @@ class SafetyGate(
         // 1. BLOCK: Any action inside banking, UPI, or password-manager apps (including screenshot & highlight).
         if (fgPkg in blockedPackages) {
             return SafetyDecision.Block(
-                "Blocked: actions inside $appLabel ($fgPkg) are prohibited for safety.",
+                "Blocked: actions inside $appLabel ($fgPkg) are prohibited for safety. Please touch the screen yourself and enter any PIN.",
             )
         }
 
@@ -64,13 +72,28 @@ class SafetyGate(
             return SafetyDecision.Allow
         }
 
-        // 1c. CONFIRM: Placing a phone call always requires explicit on-screen Allow/Deny confirmation.
+        // 1c. CONFIRM (voice-eligible): Placing a phone call requires explicit tap or spoken "allow" after readout.
         if (action is AgentAction.CallContact) {
-            val targetDisplay = context.resolvedCallLabel?.takeIf { it.isNotBlank() } ?: action.target
+            val recipient = context.resolvedCallLabel?.takeIf { it.isNotBlank() } ?: action.target
+            val number = context.resolvedCallNumber?.takeIf { it.isNotBlank() } ?: action.target
+            val actionSummary = "Call $recipient"
             return SafetyDecision.Confirm(
                 reason = "Placing a phone call requires your approval.",
                 appLabel = "Phone",
-                actionSummary = "Call $targetDisplay",
+                actionSummary = actionSummary,
+                voiceApprovalEligible = true,
+                approvalKind = ApprovalKind.CALL,
+                recipient = recipient,
+                appOrNumber = number,
+                messageText = null,
+                fingerprint = ApprovalFingerprint.compute(
+                    kind = ApprovalKind.CALL,
+                    packageName = "phone",
+                    recipient = recipient,
+                    appOrNumber = number,
+                    messageText = null,
+                    actionSummary = actionSummary,
+                ),
             )
         }
 
@@ -97,32 +120,50 @@ class SafetyGate(
             )
         }
 
-        // 4. CONFIRM: Security/privacy/accessibility settings pages.
+        // 4. CONFIRM (tap-only): Security/privacy/accessibility settings pages.
         if (action is AgentAction.OpenSettings) {
             val page = action.page.trim().lowercase(Locale.ROOT)
             if (page in SECURITY_SETTINGS_PAGES) {
                 return SafetyDecision.Confirm(
-                    reason = "Opening security or privacy settings requires your approval.",
+                    reason = "Opening security or privacy settings requires a screen tap.",
                     appLabel = "Settings",
                     actionSummary = action.describeForUser(),
+                    voiceApprovalEligible = false,
+                    approvalKind = ApprovalKind.OTHER,
                 )
             }
             return SafetyDecision.Allow
         }
 
-        // 5. CONFIRM: Enter inside messaging or email apps counts as send.
+        // 5. CONFIRM (voice-eligible): Enter inside messaging or email apps counts as send.
         if (action is AgentAction.PressEnter) {
             if (fgPkg in messagingPackages) {
+                val recipient = context.messageRecipient?.takeIf { it.isNotBlank() }
+                val draft = context.messageDraftText?.takeIf { it.isNotBlank() }
+                val summary = if (recipient != null) "Send message to $recipient in $appLabel" else "Press Enter (may send) in $appLabel"
                 return SafetyDecision.Confirm(
                     reason = "Pressing Enter in $appLabel may send a message or email.",
                     appLabel = appLabel,
-                    actionSummary = "Press Enter (may send) in $appLabel",
+                    actionSummary = summary,
+                    voiceApprovalEligible = true,
+                    approvalKind = ApprovalKind.MESSAGE,
+                    recipient = recipient,
+                    appOrNumber = appLabel,
+                    messageText = draft,
+                    fingerprint = ApprovalFingerprint.compute(
+                        kind = ApprovalKind.MESSAGE,
+                        packageName = fgPkg,
+                        recipient = recipient,
+                        appOrNumber = appLabel,
+                        messageText = draft,
+                        actionSummary = summary,
+                    ),
                 )
             }
             return SafetyDecision.Allow
         }
 
-        // 6. CONFIRM checks for tap / long_press.
+        // 6. BLOCK/CONFIRM checks for tap / long_press.
         if (action is AgentAction.Tap || action is AgentAction.LongPress) {
             val target = context.targetNode
             if (target != null) {
@@ -130,21 +171,25 @@ class SafetyGate(
                 val displayLabel = target.displayLabel()
                 val actionSummary = "${if (action is AgentAction.Tap) "Tap" else "Long-press"} \"$displayLabel\""
 
-                val keywordReason = matchConfirmReason(labelText, fgPkg)
-                if (keywordReason != null) {
-                    return SafetyDecision.Confirm(
-                        reason = keywordReason,
-                        appLabel = appLabel,
-                        actionSummary = actionSummary,
-                    )
+                // Payments, purchases, price buttons, and UPI/banking taps are NEVER tapped or voice-approved.
+                val paymentBlockReason = matchPaymentBlockReason(labelText)
+                if (paymentBlockReason != null) {
+                    return SafetyDecision.Block(paymentBlockReason)
                 }
 
-                // Unclear icon-only button in a sensitive app -> CONFIRM.
+                val match = matchConfirmDecision(labelText, fgPkg, appLabel, actionSummary, context)
+                if (match != null) {
+                    return match
+                }
+
+                // Unclear icon-only button in a sensitive app -> tap-only CONFIRM.
                 if (fgPkg in sensitivePackages && !target.hasVisibleLabel && target.isClickable) {
                     return SafetyDecision.Confirm(
                         reason = "Unlabeled icon button inside sensitive app ($appLabel).",
                         appLabel = appLabel,
                         actionSummary = "${if (action is AgentAction.Tap) "Tap" else "Long-press"} unlabeled icon button",
+                        voiceApprovalEligible = false,
+                        approvalKind = ApprovalKind.OTHER,
                     )
                 }
             } else if (fgPkg in sensitivePackages) {
@@ -152,6 +197,8 @@ class SafetyGate(
                     reason = "Action on unknown target inside sensitive app ($appLabel).",
                     appLabel = appLabel,
                     actionSummary = action.describeForUser(),
+                    voiceApprovalEligible = false,
+                    approvalKind = ApprovalKind.OTHER,
                 )
             }
         }
@@ -213,38 +260,120 @@ class SafetyGate(
         return false
     }
 
-    private fun matchConfirmReason(labelText: String, foregroundPackage: String): String? {
+    private fun matchPaymentBlockReason(labelText: String): String? {
+        if (labelText.isBlank()) return null
+        val lower = labelText.lowercase(Locale.ROOT)
+        if (PRICE_PATTERN.containsMatchIn(labelText) || PAYMENT_PATTERNS.any { it.containsMatchIn(lower) }) {
+            return "Blocked: payments, purchases, and UPI/banking actions are never tapped or voice-approved by NexTera. Please touch the screen yourself and enter any PIN."
+        }
+        return null
+    }
+
+    private fun matchConfirmDecision(
+        labelText: String,
+        foregroundPackage: String,
+        appLabel: String,
+        actionSummary: String,
+        context: SafetyContext,
+    ): SafetyDecision.Confirm? {
         if (labelText.isBlank()) return null
         val lower = labelText.lowercase(Locale.ROOT)
 
-        if (PRICE_PATTERN.containsMatchIn(labelText)) {
-            return "This looks like a payment or price button."
-        }
-        if (PAYMENT_PATTERNS.any { it.containsMatchIn(lower) }) {
-            return "Payment, purchase, or financial action requires confirmation."
-        }
         if (SEND_POST_PATTERNS.any { it.containsMatchIn(lower) }) {
-            return "Sending or posting content requires confirmation."
+            val isMessageApp = foregroundPackage in messagingPackages
+            val recipient = context.messageRecipient?.takeIf { it.isNotBlank() }
+            val draft = context.messageDraftText?.takeIf { it.isNotBlank() }
+            return SafetyDecision.Confirm(
+                reason = if (isMessageApp) {
+                    "Sending a message requires your approval."
+                } else {
+                    "Sending or posting content requires confirmation."
+                },
+                appLabel = appLabel,
+                actionSummary = actionSummary,
+                voiceApprovalEligible = isMessageApp,
+                approvalKind = if (isMessageApp) ApprovalKind.MESSAGE else ApprovalKind.OTHER,
+                recipient = recipient,
+                appOrNumber = appLabel,
+                messageText = draft,
+                fingerprint = ApprovalFingerprint.compute(
+                    kind = if (isMessageApp) ApprovalKind.MESSAGE else ApprovalKind.OTHER,
+                    packageName = foregroundPackage,
+                    recipient = recipient,
+                    appOrNumber = appLabel,
+                    messageText = draft,
+                    actionSummary = actionSummary,
+                ),
+            )
         }
         if (CALL_PATTERNS.any { it.containsMatchIn(lower) }) {
-            return "Placing a call requires confirmation."
+            val recipient = context.resolvedCallLabel?.takeIf { it.isNotBlank() } ?: context.messageRecipient
+            val number = context.resolvedCallNumber?.takeIf { it.isNotBlank() }
+            return SafetyDecision.Confirm(
+                reason = "Placing a call requires your approval.",
+                appLabel = appLabel,
+                actionSummary = actionSummary,
+                voiceApprovalEligible = true,
+                approvalKind = ApprovalKind.CALL,
+                recipient = recipient,
+                appOrNumber = number ?: appLabel,
+                messageText = null,
+                fingerprint = ApprovalFingerprint.compute(
+                    kind = ApprovalKind.CALL,
+                    packageName = foregroundPackage,
+                    recipient = recipient,
+                    appOrNumber = number ?: appLabel,
+                    messageText = null,
+                    actionSummary = actionSummary,
+                ),
+            )
         }
         if (DELETE_RESET_PATTERNS.any { it.containsMatchIn(lower) }) {
-            return "Deleting, uninstalling, or resetting data requires confirmation."
+            return SafetyDecision.Confirm(
+                reason = "Deleting, uninstalling, or resetting data requires a screen tap.",
+                appLabel = appLabel,
+                actionSummary = actionSummary,
+                voiceApprovalEligible = false,
+                approvalKind = ApprovalKind.OTHER,
+            )
         }
         if (SIGNOUT_PATTERNS.any { it.containsMatchIn(lower) }) {
-            return "Signing out requires confirmation."
+            return SafetyDecision.Confirm(
+                reason = "Signing out requires a screen tap.",
+                appLabel = appLabel,
+                actionSummary = actionSummary,
+                voiceApprovalEligible = false,
+                approvalKind = ApprovalKind.OTHER,
+            )
         }
         if (foregroundPackage in SafetyDefaults.PERMISSION_CONTROLLER_PACKAGES &&
             PERMISSION_GRANT_PATTERNS.any { it.containsMatchIn(lower) }
         ) {
-            return "Granting an app permission requires confirmation."
+            return SafetyDecision.Confirm(
+                reason = "Granting an app permission requires a screen tap.",
+                appLabel = appLabel,
+                actionSummary = actionSummary,
+                voiceApprovalEligible = false,
+                approvalKind = ApprovalKind.OTHER,
+            )
         }
         if (EXPLICIT_PERMISSION_PATTERNS.any { it.containsMatchIn(lower) }) {
-            return "Granting permission requires confirmation."
+            return SafetyDecision.Confirm(
+                reason = "Granting permission requires a screen tap.",
+                appLabel = appLabel,
+                actionSummary = actionSummary,
+                voiceApprovalEligible = false,
+                approvalKind = ApprovalKind.OTHER,
+            )
         }
         if (SECURITY_NODE_PATTERNS.any { it.containsMatchIn(lower) }) {
-            return "Security or privacy setting change requires confirmation."
+            return SafetyDecision.Confirm(
+                reason = "Security or privacy setting change requires a screen tap.",
+                appLabel = appLabel,
+                actionSummary = actionSummary,
+                voiceApprovalEligible = false,
+                approvalKind = ApprovalKind.OTHER,
+            )
         }
 
         return null
@@ -323,9 +452,9 @@ class SafetyGate(
         )
 
         private val PAYMENT_PATTERNS = listOf(
-            Regex("""\b(pay|buy|purchase|checkout|subscribe|donate|transfer|withdraw)\b"""),
-            Regex("""\b(place\s+order|order\s+now|confirm\s+order|confirm\s+payment|book\s+now)\b"""),
-            Regex("""भुगतान|पे\s*करें|खरीदें|खरीद|ऑर्डर|पैसे\s*भेजें|सदस्यता|ट्रांसफर"""),
+            Regex("""\b(pay|buy|purchase|checkout|subscribe|donate|transfer|withdraw|upi|gpay|phonepe|paytm|bhim|netbanking)\b"""),
+            Regex("""\b(place\s+order|order\s+now|confirm\s+order|confirm\s+payment|proceed\s+to\s+pay|book\s+now|pay\s+now)\b"""),
+            Regex("""भुगतान|पे\s*करें|खरीदें|खरीद|ऑर्डर|पैसे\s*भेजें|सदस्यता|ट्रांसफर|यूपीआई"""),
         )
 
         private val SEND_POST_PATTERNS = listOf(

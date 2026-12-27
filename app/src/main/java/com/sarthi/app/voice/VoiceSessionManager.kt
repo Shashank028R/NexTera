@@ -88,7 +88,9 @@ object IdleSessionPolicy {
  * Coordinates Gemini Live WebSocket, full-duplex mic/speaker audio, network reconnects,
  * and asynchronous TaskRunner execution with progress reporting.
  *
- * Voice input can NEVER satisfy a SafetyGate confirmation card.
+ * Phase 17: Live mic input transcripts may approve ONLY message/call SafetyGate cards
+ * strictly after the full readout completes, while unlocked, single-use, 20s expiry.
+ * Payments/UPI/banking/delete/reset/uninstall/security/passwords can NEVER be voice-approved.
  */
 object VoiceSessionManager {
     private const val TAG = "Sarthi"
@@ -165,9 +167,13 @@ object VoiceSessionManager {
     @Volatile
     private var appContext: Context? = null
 
+    @Volatile
+    private var callContactPromptSentForCurrentCard: Boolean = false
+
     private val fallbackKillSwitch = KillSwitchController()
     private val userTranscriptBuffer = StringBuilder()
     private val modelTranscriptBuffer = StringBuilder()
+    private val approvalTranscriptBuffer = StringBuilder()
 
     fun start(context: Context): Boolean {
         if (_uiState.value.isRunning) return true
@@ -256,12 +262,26 @@ object VoiceSessionManager {
         }
         confirmNoticeJob = scope.launch {
             SarthiAccessibilityService.pendingConfirmNotice.collect { notice ->
+                approvalTranscriptBuffer.clear()
+                userTranscriptBuffer.clear()
                 if (!notice.isNullOrBlank()) {
-                    client.sendTextUpdate("[Confirmation needed] $notice. Please tap Allow or Deny on the screen.")
+                    if (notice.startsWith("VOICE_ELIGIBLE|")) {
+                        // Track whether this confirmation came from an async task (not call_contact which already returned its toolResponse).
+                        Log.i(TAG, "Voice-eligible confirmation card shown; Gemini Live voice will ask once")
+                        val readoutQuestion = notice.removePrefix("VOICE_ELIGIBLE|")
+                        if (!callContactPromptSentForCurrentCard) {
+                            client.sendTextUpdate("[Ask once] Speak ONLY this exact short confirmation question once in your own voice, then stay silent: \"$readoutQuestion\" Do NOT mention tapping the screen.")
+                        }
+                        callContactPromptSentForCurrentCard = false
+                    } else {
+                        val clean = notice.removePrefix("TAP_ONLY|")
+                        client.sendTextUpdate("[Confirmation needed] $clean. This action requires a screen tap. Please tell the user briefly to tap Allow or Deny on the screen.")
+                    }
                 }
             }
         }
 
+        SarthiAccessibilityService.setLiveVoiceActive(true)
         registerNetworkCallback(appCtx, client)
         SarthiAccessibilityService.setOverlayControlCallbacks(
             OverlayControlCallbacks(
@@ -451,6 +471,7 @@ object VoiceSessionManager {
         stateJob = null
         resumptionJob?.cancel()
         resumptionJob = null
+        SarthiAccessibilityService.setLiveVoiceActive(false)
         confirmNoticeJob?.cancel()
         confirmNoticeJob = null
         audioEngine?.stop()
@@ -505,6 +526,7 @@ object VoiceSessionManager {
                 _uiState.update { it.copy(isSpeaking = false, isThinking = false, audioLevel = 0f) }
                 resetTurnTiming()
                 syncBottomBar()
+                approvalTranscriptBuffer.clear()
                 flushTranscriptBuffers()
             }
 
@@ -512,6 +534,10 @@ object VoiceSessionManager {
                 _uiState.update { it.copy(isSpeaking = false, isThinking = false, audioLevel = 0f) }
                 resetTurnTiming()
                 syncBottomBar()
+                approvalTranscriptBuffer.clear()
+                // Phase 17: When Gemini Live finishes speaking the exact call/message question,
+                // open the strict 20-second live-mic "allow" window!
+                SarthiAccessibilityService.markVoiceApprovalReadoutFinished()
                 flushTranscriptBuffers()
             }
 
@@ -525,6 +551,24 @@ object VoiceSessionManager {
                     Log.i(TAG, "TIMING voice: eos_to_first_transcript=${(now - eos).coerceAtLeast(0L)}ms")
                 }
                 userTranscriptBuffer.append(event.text)
+                // Phase 17: Route ONLY live mic InputTranscript (never OutputTranscript/screen/notifications)
+                // to the active voice-approval controller, and only AFTER readout + echo tail finish.
+                if (SarthiAccessibilityService.isVoiceApprovalReadoutActive()) {
+                    approvalTranscriptBuffer.clear()
+                } else if (SarthiAccessibilityService.hasActiveVoiceApproval()) {
+                    approvalTranscriptBuffer.append(event.text)
+                    val candidate = approvalTranscriptBuffer.toString().trim()
+                    if (candidate.isNotEmpty()) {
+                        Log.i(TAG, "Forwarding live mic transcript to voice approval (len=${candidate.length})")
+                        SarthiAccessibilityService.submitVoiceApprovalTranscript(
+                            transcript = candidate,
+                            // Reject if Gemini Live is currently speaking its own audio output.
+                            isSpeakerPlaying = _uiState.value.isSpeaking,
+                        )
+                    }
+                } else {
+                    approvalTranscriptBuffer.clear()
+                }
                 _uiState.update {
                     it.copy(
                         lastUserTranscript = userTranscriptBuffer.toString().trim(),
@@ -715,7 +759,46 @@ object VoiceSessionManager {
                             put("message", "target contact name or number is required")
                         }
                     } else {
-                        toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.CallContact(target)))
+                        // Resolve contact immediately so we can return toolResponse WITHOUT deadlocking Live!
+                        when (val lookup = SarthiAccessibilityService.resolveContactForLive(target)) {
+                            is com.sarthi.app.access.ContactLookupResult.Found -> {
+                                val contact = lookup.contact
+                                val label = if (!contact.name.isNullOrBlank()) "${contact.name} (${contact.number})" else contact.number
+                                callContactPromptSentForCurrentCard = true
+                                // Launch confirmation + dial asynchronously so Gemini Live can ask the user in its OWN voice right away.
+                                scope.launch {
+                                    val result = SarthiAccessibilityService.executeAction(AgentAction.CallContact(target))
+                                    when (result) {
+                                        is ActionResult.Success -> client.sendTextUpdate("[Call started] ${result.message}. Say briefly that you are calling now.")
+                                        is ActionResult.Denied -> client.sendTextUpdate("[Call cancelled] Not placed.")
+                                        is ActionResult.Blocked -> client.sendTextUpdate("[Blocked] ${result.reason}")
+                                        is ActionResult.Error -> client.sendTextUpdate("[Call error] ${result.message}")
+                                        is ActionResult.Cancelled -> Unit
+                                    }
+                                }
+                                buildJsonObject {
+                                    put("status", "awaiting_user_approval")
+                                    put("recipient", contact.name ?: contact.number)
+                                    put("number", contact.number)
+                                    put("message", "Ask ONLY this short question once in your own voice: \"Call $label?\" Then stay completely silent while waiting. The app will automatically dial when the user says \"allow\" or taps Allow. Do NOT mention tapping the screen.")
+                                }
+                            }
+                            is com.sarthi.app.access.ContactLookupResult.NotFound -> buildJsonObject {
+                                put("status", "error")
+                                put("message", "No contact found matching \"$target\".")
+                            }
+                            is com.sarthi.app.access.ContactLookupResult.Ambiguous -> buildJsonObject {
+                                put("status", "error")
+                                val options = lookup.candidates.joinToString(", ") {
+                                    if (!it.name.isNullOrBlank()) "${it.name} (${it.number})" else it.number
+                                }
+                                put("message", "Multiple contacts match \"$target\": $options. Ask the user which one to call.")
+                            }
+                            is com.sarthi.app.access.ContactLookupResult.PermissionMissing -> buildJsonObject {
+                                put("status", "error")
+                                put("message", lookup.message)
+                            }
+                        }
                     }
                 }
 

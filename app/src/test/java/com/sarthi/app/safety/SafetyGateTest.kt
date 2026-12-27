@@ -58,12 +58,6 @@ class SafetyGateTest {
     fun confirmKeywordsEnglishAndHindi() {
         val g = gate()
         val confirmLabels = listOf(
-            "Pay now",
-            "Buy",
-            "Purchase",
-            "₹499",
-            "Rs. 1,200",
-            "$9.99",
             "Send",
             "Post",
             "Call",
@@ -76,8 +70,6 @@ class SafetyGateTest {
             "Grant permission",
             "Security settings",
             // Hindi equivalents
-            "भुगतान करें",
-            "खरीदें",
             "भेजें",
             "पोस्ट",
             "कॉल",
@@ -95,6 +87,31 @@ class SafetyGateTest {
                 ctx(target = targetNode(text = label)),
             )
             assertTrue("Expected CONFIRM for '$label', got $decision", decision is SafetyDecision.Confirm)
+        }
+    }
+
+    @Test
+    fun blockPaymentsPurchasesAndUpiButtons() {
+        val g = gate()
+        val blockedPaymentLabels = listOf(
+            "Pay now",
+            "Buy",
+            "Purchase",
+            "₹499",
+            "Rs. 1,200",
+            "$9.99",
+            "UPI Pay",
+            "Proceed to pay",
+            "Place order",
+            "भुगतान करें",
+            "खरीदें",
+        )
+        for (label in blockedPaymentLabels) {
+            val decision = g.evaluate(
+                AgentAction.Tap(1),
+                ctx(target = targetNode(text = label)),
+            )
+            assertTrue("Expected BLOCK for '$label', got $decision", decision is SafetyDecision.Block)
         }
     }
 

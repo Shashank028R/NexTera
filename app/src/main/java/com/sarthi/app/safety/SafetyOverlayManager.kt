@@ -3,6 +3,7 @@
 import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -13,6 +14,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -62,7 +64,11 @@ class SafetyOverlayManager(
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val keyguardManager = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val approvalController = VoiceApprovalController()
+    private val readoutSpeaker = ApprovalReadoutSpeaker(context)
 
     private var pillContainer: LinearLayout? = null
     private var pillStatusLabel: TextView? = null
@@ -95,6 +101,7 @@ class SafetyOverlayManager(
     private var lastAnimating: Boolean = false
     private var controlCallbacks: OverlayControlCallbacks? = null
 
+    private var activeConfirmBadgeUpdater: ((String, Long) -> Unit)? = null
     private var confirmCardView: View? = null
     private var searchBubbleView: View? = null
     private var highlightView: View? = null
@@ -104,6 +111,8 @@ class SafetyOverlayManager(
 
     private val stopListener: () -> Unit = {
         mainHandler.post {
+            readoutSpeaker.stop()
+            approvalController.cancelActive()
             activeConfirmDeferred?.complete(false)
             dismissConfirmCardInternal()
             dismissSearchBubbleInternal()
@@ -547,6 +556,8 @@ class SafetyOverlayManager(
             stopGlowAnimation()
             dismissHighlightInternal()
             dismissSearchBubbleInternal()
+            readoutSpeaker.shutdown()
+            approvalController.cancelActive()
             activeConfirmDeferred?.complete(false)
             dismissConfirmCardInternal()
             removeViewSafely(pillContainer)
@@ -565,29 +576,176 @@ class SafetyOverlayManager(
         }
     }
 
+    @Volatile
+    private var liveVoiceModeActive: Boolean = false
+
+    fun setLiveVoiceActive(active: Boolean) {
+        liveVoiceModeActive = active
+    }
+
+    fun isVoiceApprovalReadoutActive(): Boolean =
+        approvalController.isReadoutOrTailActive() || (!liveVoiceModeActive && readoutSpeaker.isSpeaking())
+
+    fun hasActiveVoiceApproval(): Boolean =
+        approvalController.isAwaitingVoiceApproval()
+
+    /**
+     * Called by VoiceSessionManager when Gemini Live finishes speaking the confirmation readout (TurnComplete).
+     * Opens the strict 20-second live-mic approval window.
+     */
+    fun markActiveReadoutFinished(): Boolean {
+        val transitioned = approvalController.markActiveReadoutFinished()
+        if (transitioned) {
+            Log.i(TAG, "Voice approval readout finished (Live TurnComplete); 20s allow window open")
+            activeConfirmBadgeUpdater?.invoke(
+                "Say \"Allow\" or tap (20s)",
+                System.currentTimeMillis() + VoiceApprovalController.VOICE_CONFIRM_TIMEOUT_MS,
+            )
+        }
+        return transitioned
+    }
+
+    fun validateApprovalToken(token: ApprovalToken?, currentFingerprint: String): Boolean =
+        approvalController.consumeForDispatch(token, currentFingerprint) == ApprovalRejectionReason.NONE
+
+    fun submitLiveMicTranscriptForApproval(
+        transcript: String,
+        isSpeakerPlaying: Boolean,
+    ): VoiceTranscriptResult {
+        val result = approvalController.submitTranscript(
+            transcript = transcript,
+            source = TranscriptSource.LIVE_MIC,
+            isDeviceLocked = keyguardManager.isKeyguardLocked,
+            isSpeakerPlaying = isSpeakerPlaying || (!liveVoiceModeActive && readoutSpeaker.isSpeaking()),
+            hasExternalAudioPlaying = audioManager.isMusicActive,
+        )
+        if (result.handled) {
+            Log.i(
+                TAG,
+                "Voice approval check: decision=${result.decision} approved=${result.approved} reason=${result.rejectedReason}",
+            )
+        }
+        return result
+    }
+
     suspend fun requestConfirmation(
         appLabel: String,
         actionSummary: String,
         reason: String,
         timeoutMs: Long = CONFIRM_TIMEOUT_MS,
     ): Boolean {
-        val deferred = CompletableDeferred<Boolean>()
-        withContext(Dispatchers.Main) {
-            activeConfirmDeferred?.complete(false)
-            dismissConfirmCardInternal()
-            activeConfirmDeferred = deferred
-            showConfirmCardInternal(appLabel, actionSummary, reason, timeoutMs, deferred)
+        val token = requestConfirmationToken(
+            SafetyDecision.Confirm(
+                reason = reason,
+                appLabel = appLabel,
+                actionSummary = actionSummary,
+                voiceApprovalEligible = false,
+                approvalKind = ApprovalKind.OTHER,
+            ),
+            overrideTimeoutMs = timeoutMs,
+        )
+        return token != null
+    }
+
+    suspend fun requestConfirmationToken(
+        confirm: SafetyDecision.Confirm,
+        overrideTimeoutMs: Long? = null,
+    ): ApprovalToken? {
+        val deferred = CompletableDeferred<ApprovalToken?>()
+        val voiceEligible = confirm.voiceApprovalEligible
+        val effectiveTimeoutMs = overrideTimeoutMs ?: if (voiceEligible) {
+            VoiceApprovalController.VOICE_CONFIRM_TIMEOUT_MS
+        } else {
+            CONFIRM_TIMEOUT_MS
+        }
+        val lockedNow = keyguardManager.isKeyguardLocked
+        val allowReadoutAndVoice = voiceEligible && !lockedNow
+        val useLiveVoiceReadout = allowReadoutAndVoice && liveVoiceModeActive
+
+        val challenge = approvalController.startChallenge(
+            confirm = confirm,
+            readoutRequired = allowReadoutAndVoice,
+        ) { approved, token ->
+            deferred.complete(if (approved) token else null)
         }
 
-        val result = withTimeoutOrNull(timeoutMs) {
-            deferred.await()
-        } ?: false
+        val fallbackReadoutTimeout = Runnable {
+            if (approvalController.activeChallenge()?.challengeId == challenge.challengeId &&
+                approvalController.activeChallenge()?.phase == ApprovalPhase.READING_OUT
+            ) {
+                if (useLiveVoiceReadout) {
+                    // Fail closed if Live never emitted TurnComplete: keep card tap-only.
+                    Log.w(TAG, "Live readout TurnComplete timed out; switching card to tap-only")
+                } else {
+                    Log.w(TAG, "TTS readout timed out; switching card to tap-only")
+                    readoutSpeaker.stop()
+                }
+                approvalController.markReadoutFailedTapOnly(challenge.challengeId)
+                activeConfirmBadgeUpdater?.invoke(
+                    "Readout timed out — tap Allow or Deny",
+                    System.currentTimeMillis() + VoiceApprovalController.VOICE_CONFIRM_TIMEOUT_MS,
+                )
+            }
+        }
 
         withContext(Dispatchers.Main) {
-            if (activeConfirmDeferred === deferred) {
-                activeConfirmDeferred = null
-                dismissConfirmCardInternal()
+            readoutSpeaker.stop()
+            activeConfirmDeferred?.complete(false)
+            dismissConfirmCardInternal()
+            val statusBadge = showConfirmCardInternal(
+                confirm = confirm,
+                challenge = challenge,
+                isLocked = lockedNow,
+                timeoutMs = effectiveTimeoutMs,
+            )
+            activeConfirmBadgeUpdater = statusBadge
+            if (useLiveVoiceReadout) {
+                // Gemini Live's OWN voice reads out the exact question once; no second robotic TTS voice!
+                Log.i(TAG, "Voice approval using Gemini Live voice readout (no separate TTS)")
+                mainHandler.postDelayed(fallbackReadoutTimeout, 10_000L)
+            } else if (allowReadoutAndVoice) {
+                mainHandler.postDelayed(fallbackReadoutTimeout, 8_000L)
+                readoutSpeaker.speak(
+                    utteranceId = challenge.challengeId,
+                    text = challenge.readoutText,
+                    onDone = {
+                        mainHandler.removeCallbacks(fallbackReadoutTimeout)
+                        approvalController.markReadoutFinished(challenge.challengeId)
+                        statusBadge?.invoke(
+                            "Say \"Allow\" or tap (20s)",
+                            System.currentTimeMillis() + VoiceApprovalController.VOICE_CONFIRM_TIMEOUT_MS,
+                        )
+                    },
+                    onError = {
+                        mainHandler.removeCallbacks(fallbackReadoutTimeout)
+                        // Fail closed: if readout fails, require manual tap.
+                        approvalController.markReadoutFailedTapOnly(challenge.challengeId)
+                        statusBadge?.invoke(
+                            "Readout unavailable — tap Allow or Deny",
+                            System.currentTimeMillis() + VoiceApprovalController.VOICE_CONFIRM_TIMEOUT_MS,
+                        )
+                    },
+                )
             }
+        }
+
+        val waitLimitMs = if (allowReadoutAndVoice) {
+            effectiveTimeoutMs + 10_500L
+        } else {
+            effectiveTimeoutMs
+        }
+        val result = withTimeoutOrNull(waitLimitMs) {
+            deferred.await()
+        }
+
+        withContext(Dispatchers.Main) {
+            mainHandler.removeCallbacks(fallbackReadoutTimeout)
+            readoutSpeaker.stop()
+            activeConfirmBadgeUpdater = null
+            if (approvalController.activeChallenge()?.challengeId == challenge.challengeId) {
+                approvalController.cancelActive()
+            }
+            dismissConfirmCardInternal()
         }
         return result
     }
@@ -1249,52 +1407,97 @@ class SafetyOverlayManager(
     }
 
     private fun showConfirmCardInternal(
-        appLabel: String,
-        actionSummary: String,
-        reason: String,
+        confirm: SafetyDecision.Confirm,
+        challenge: ActiveApprovalChallenge,
+        isLocked: Boolean,
         timeoutMs: Long,
-        deferred: CompletableDeferred<Boolean>,
-    ) {
+    ): ((String, Long) -> Unit)? {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(18), dp(20), dp(16))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(18).toFloat()
-                setColor(Color.parseColor("#111726"))
-                setStroke(dp(1), Color.parseColor("#394967"))
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.parseColor("#0A0A0A"))
+                setStroke(dp(1), Color.parseColor("#66FFFFFF"))
             }
             elevation = dp(12).toFloat()
         }
 
         val title = TextView(context).apply {
-            text = "Confirm action?"
+            text = when (confirm.approvalKind) {
+                ApprovalKind.CALL -> "Confirm call?"
+                ApprovalKind.MESSAGE -> "Confirm message?"
+                ApprovalKind.OTHER -> "Confirm action?"
+            }
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             paint.isFakeBoldText = true
         }
         val appText = TextView(context).apply {
-            text = "App: $appLabel"
-            setTextColor(Color.parseColor("#E3ECFF"))
+            text = "App: ${confirm.appLabel}"
+            setTextColor(Color.parseColor("#E4E4E7"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(0, dp(10), 0, 0)
         }
+        val recipientText = confirm.recipient?.takeIf { it.isNotBlank() }?.let { rec ->
+            TextView(context).apply {
+                text = "To: $rec"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                paint.isFakeBoldText = true
+                setPadding(0, dp(4), 0, 0)
+            }
+        }
+        val numberOrAppText = confirm.appOrNumber?.takeIf { it.isNotBlank() && it != confirm.appLabel }?.let { num ->
+            TextView(context).apply {
+                text = "Number / App: $num"
+                setTextColor(Color.parseColor("#E4E4E7"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setPadding(0, dp(2), 0, 0)
+            }
+        }
+        val messageTextView = confirm.messageText?.takeIf { it.isNotBlank() }?.let { msg ->
+            TextView(context).apply {
+                text = "Message: \"$msg\""
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setPadding(0, dp(4), 0, 0)
+            }
+        }
         val actionText = TextView(context).apply {
-            text = "Action: $actionSummary"
-            setTextColor(Color.parseColor("#E3ECFF"))
+            text = "Action: ${confirm.actionSummary}"
+            setTextColor(Color.parseColor("#E4E4E7"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(0, dp(4), 0, 0)
         }
         val reasonText = TextView(context).apply {
-            text = reason
-            setTextColor(Color.parseColor("#B8C7E0"))
+            text = confirm.reason
+            setTextColor(Color.parseColor("#A1A1AA"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, dp(8), 0, 0)
         }
-        val countdownText = TextView(context).apply {
-            setTextColor(Color.parseColor("#FF8A80"))
+        val modeBadge = TextView(context).apply {
+            text = when {
+                confirm.voiceApprovalEligible && isLocked -> "Screen locked — unlock and tap Allow"
+                confirm.voiceApprovalEligible -> "Asking confirmation…"
+                else -> "Tap required — voice approval disabled"
+            }
+            setTextColor(
+                if (confirm.voiceApprovalEligible && !isLocked) {
+                    Color.parseColor("#22C55E")
+                } else {
+                    Color.parseColor("#EF4444")
+                },
+            )
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, dp(8), 0, dp(12))
+            paint.isFakeBoldText = true
+            setPadding(0, dp(8), 0, 0)
+        }
+        val countdownText = TextView(context).apply {
+            setTextColor(Color.parseColor("#EF4444"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, dp(4), 0, dp(12))
         }
 
         val buttonRow = LinearLayout(context).apply {
@@ -1304,17 +1507,32 @@ class SafetyOverlayManager(
         val denyButton = Button(context).apply {
             text = "Deny"
             setAllCaps(false)
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#18181B"))
+                setStroke(dp(1), Color.parseColor("#EF4444"))
+            }
             setOnClickListener {
-                Log.i(TAG, "Confirmation denied by user")
-                deferred.complete(false)
+                Log.i(TAG, "Confirmation denied by user (tap)")
+                readoutSpeaker.stop()
+                approvalController.submitTapDecision(challenge.challengeId, approved = false)
             }
         }
         val allowButton = Button(context).apply {
             text = "Allow"
             setAllCaps(false)
+            setTextColor(Color.BLACK)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.WHITE)
+            }
             setOnClickListener {
-                Log.i(TAG, "Confirmation allowed by user")
-                deferred.complete(true)
+                Log.i(TAG, "Confirmation allowed by user (tap)")
+                readoutSpeaker.stop()
+                approvalController.submitTapDecision(challenge.challengeId, approved = true)
             }
         }
         buttonRow.addView(denyButton)
@@ -1326,8 +1544,12 @@ class SafetyOverlayManager(
 
         card.addView(title)
         card.addView(appText)
+        recipientText?.let(card::addView)
+        numberOrAppText?.let(card::addView)
+        messageTextView?.let(card::addView)
         card.addView(actionText)
         card.addView(reasonText)
+        card.addView(modeBadge)
         card.addView(countdownText)
         card.addView(buttonRow)
 
@@ -1343,17 +1565,21 @@ class SafetyOverlayManager(
             horizontalMargin = 0.05f
         }
 
-        runCatching {
+        var endAt = System.currentTimeMillis() + timeoutMs
+        val added = runCatching {
             windowManager.addView(card, params)
             confirmCardView = card
 
-            val endAt = System.currentTimeMillis() + timeoutMs
             val tick = object : Runnable {
                 override fun run() {
                     val remainingSec = ((endAt - System.currentTimeMillis()).coerceAtLeast(0L) + 999L) / 1000L
-                    countdownText.text = "Auto-deny in ${remainingSec}s"
-                    if (remainingSec > 0 && confirmCardView === card) {
-                        mainHandler.postDelayed(this, 1000L)
+                    countdownText.text = if (challenge.phase == ApprovalPhase.READING_OUT) {
+                        "Waiting for readout to finish…"
+                    } else {
+                        "Auto-deny in ${remainingSec}s"
+                    }
+                    if (confirmCardView === card) {
+                        mainHandler.postDelayed(this, 500L)
                     }
                 }
             }
@@ -1361,7 +1587,17 @@ class SafetyOverlayManager(
             tick.run()
         }.onFailure { error ->
             Log.w(TAG, "Could not display confirmation card: ${error.javaClass.simpleName}")
-            deferred.complete(false)
+            approvalController.cancelActive()
+        }.isSuccess
+
+        if (!added) return null
+        return { newBadgeText, newEndAtMs ->
+            mainHandler.post {
+                if (confirmCardView === card) {
+                    modeBadge.text = newBadgeText
+                    endAt = newEndAtMs
+                }
+            }
         }
     }
 

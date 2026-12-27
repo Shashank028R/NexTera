@@ -979,7 +979,7 @@ class TaskRunner(
             11. Think carefully for logical questions or multi-step hard tasks before acting, and explain briefly when done.
             12. To clear/remove/delete text written inside an editable textbox or search bar, call type_text(id, "") with an empty string (or tap the field's visible Clear / X button if one exists), then verify on the next screen read that the field is empty.
             13. To check or summarize the user's notifications, call read_notifications() (protected banking/UPI/password notifications and OTP codes are automatically hidden).
-            14. To call a contact or phone number, call call_contact(target) directly (it always asks for on-screen Allow/Deny confirmation before dialing).
+            14. To call a contact or phone number, call call_contact(target) directly (brief confirmation accepts spoken "allow" after readout or tap before dialing).
             15. To search the web / Google / Chrome and show results, call web_search(query) directly in one step instead of opening Chrome and typing manually.
             16. Check every step's result carefully. If an unexpected popup or dialog appears (cookie prompt, update dialog, promo), dismiss it safely or replan; if unsure whether dismissing could lose data or grant permission, call ask_user(question).
         """.trimIndent()

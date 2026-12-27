@@ -36,6 +36,7 @@ import com.sarthi.app.safety.KillSwitchController
 import com.sarthi.app.safety.NodeTargetInfo
 import com.sarthi.app.safety.OverlayControlCallbacks
 import com.sarthi.app.safety.SafetyContext
+import com.sarthi.app.safety.SafetyDefaults
 import com.sarthi.app.safety.SafetyDecision
 import com.sarthi.app.safety.SafetyGate
 import com.sarthi.app.safety.SafetyOverlayManager
@@ -113,16 +114,23 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             safetyGate = safetyGate,
             killSwitch = killSwitch,
             confirmationHandler = { confirm ->
-                _pendingConfirmNotice.value = "${confirm.appLabel}: ${confirm.actionSummary}"
+                _pendingConfirmNotice.value = buildConfirmNotice(confirm)
                 try {
-                    overlayManager.requestConfirmation(
-                        appLabel = confirm.appLabel,
-                        actionSummary = confirm.actionSummary,
-                        reason = confirm.reason,
-                    )
+                    overlayManager.requestConfirmationToken(confirm) != null
                 } finally {
                     _pendingConfirmNotice.value = null
                 }
+            },
+            confirmTokenHandler = { confirm ->
+                _pendingConfirmNotice.value = buildConfirmNotice(confirm)
+                try {
+                    overlayManager.requestConfirmationToken(confirm)
+                } finally {
+                    _pendingConfirmNotice.value = null
+                }
+            },
+            tokenValidator = { token, freshFingerprint ->
+                overlayManager.validateApprovalToken(token, freshFingerprint)
             },
             logEvent = { message -> Log.i(TAG, message) },
         )
@@ -230,6 +238,78 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
     override fun currentScreenSummaryText(): String {
         val root = rootInActiveWindow ?: return ""
         return collectDescendantLabels(root, maxDepth = 8, maxChars = 600)
+    }
+
+    override fun currentMessageRecipient(): String? {
+        val pkg = currentForegroundPackage()
+        if (pkg !in SafetyDefaults.MESSAGING_AND_EMAIL_PACKAGES) return null
+        val root = rootInActiveWindow ?: return null
+        return findFirstHeaderRecipient(root)
+    }
+
+    override fun currentMessageDraftText(): String? {
+        val pkg = currentForegroundPackage()
+        if (pkg !in SafetyDefaults.MESSAGING_AND_EMAIL_PACKAGES) return null
+        val root = rootInActiveWindow ?: return null
+        return findFirstEditableDraft(root)
+    }
+
+    private fun findFirstHeaderRecipient(root: AccessibilityNodeInfo): String? {
+        val screenHeight = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        val topBand = screenHeight / 4
+        val rect = Rect()
+        val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        stack.add(root to 0)
+        while (stack.isNotEmpty()) {
+            val (node, depth) = stack.removeFirst()
+            if (depth > 8) continue
+            val txt = node.text?.toString()?.trim().orEmpty()
+            if (txt.isNotEmpty() && !node.isEditable && !node.isPassword) {
+                node.getBoundsInScreen(rect)
+                val id = node.viewIdResourceName.orEmpty().lowercase(Locale.ROOT)
+                val looksLikeContactTitle = id.contains("contact") ||
+                    id.contains("title") ||
+                    id.contains("recipient") ||
+                    id.contains("conversation_name") ||
+                    (rect.top in 0..topBand && txt.length in 2..60 && !txt.equals("search", ignoreCase = true))
+                if (looksLikeContactTitle) {
+                    return txt
+                }
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { stack.add(it to depth + 1) }
+            }
+        }
+        return null
+    }
+
+    private fun findFirstEditableDraft(root: AccessibilityNodeInfo): String? {
+        val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        stack.add(root to 0)
+        while (stack.isNotEmpty()) {
+            val (node, depth) = stack.removeFirst()
+            if (depth > 12) continue
+            if (node.isEditable && !node.isPassword) {
+                val txt = node.text?.toString()?.trim().orEmpty()
+                val hint = node.hintText?.toString()?.trim().orEmpty()
+                if (txt.isNotEmpty() && txt != hint) {
+                    return txt.take(300)
+                }
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { stack.add(it to depth + 1) }
+            }
+        }
+        return null
+    }
+
+    private fun buildConfirmNotice(confirm: SafetyDecision.Confirm): String {
+        return if (confirm.voiceApprovalEligible) {
+            val readout = com.sarthi.app.safety.ApprovalFingerprint.buildReadoutText(confirm)
+            "VOICE_ELIGIBLE|$readout"
+        } else {
+            "TAP_ONLY|${confirm.appLabel}: ${confirm.actionSummary}"
+        }
     }
 
     override fun readScreenJson(): String {
@@ -964,6 +1044,34 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             instance?.killSwitch?.triggerStop()
         }
 
+        fun setLiveVoiceActive(active: Boolean) {
+            instance?.let { service ->
+                if (service::overlayManager.isInitialized) {
+                    service.overlayManager.setLiveVoiceActive(active)
+                }
+            }
+        }
+
+        fun markVoiceApprovalReadoutFinished(): Boolean =
+            instance?.let { it::overlayManager.isInitialized && it.overlayManager.markActiveReadoutFinished() } ?: false
+
+        fun isVoiceApprovalReadoutActive(): Boolean =
+            instance?.let { it::overlayManager.isInitialized && it.overlayManager.isVoiceApprovalReadoutActive() } ?: false
+
+        fun hasActiveVoiceApproval(): Boolean =
+            instance?.let { it::overlayManager.isInitialized && it.overlayManager.hasActiveVoiceApproval() } ?: false
+
+        fun submitVoiceApprovalTranscript(
+            transcript: String,
+            isSpeakerPlaying: Boolean,
+        ) {
+            instance?.let { service ->
+                if (service::overlayManager.isInitialized) {
+                    service.overlayManager.submitLiveMicTranscriptForApproval(transcript, isSpeakerPlaying)
+                }
+            }
+        }
+
         fun setOverlayControlCallbacks(callbacks: OverlayControlCallbacks) {
             pendingOverlayCallbacks = callbacks
             instance?.let { service ->
@@ -1108,6 +1216,10 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
                 }
             }
         }
+
+        fun resolveContactForLive(query: String): com.sarthi.app.access.ContactLookupResult =
+            instance?.resolveContact(query)
+                ?: com.sarthi.app.access.ContactLookupResult.PermissionMissing("AccessibilityService is not connected.")
 
         suspend fun executeAction(action: AgentAction): ActionResult {
             val service = instance

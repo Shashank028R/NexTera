@@ -109,6 +109,12 @@ data class NodeTargetInfo(
     }
 }
 
+enum class ApprovalKind {
+    CALL,
+    MESSAGE,
+    OTHER,
+}
+
 data class SafetyContext(
     val foregroundPackage: String,
     val foregroundAppLabel: String,
@@ -116,6 +122,9 @@ data class SafetyContext(
     val resolvedAppPackage: String? = null,
     val resolvedAppLabel: String? = null,
     val resolvedCallLabel: String? = null,
+    val resolvedCallNumber: String? = null,
+    val messageRecipient: String? = null,
+    val messageDraftText: String? = null,
     val screenSummaryText: String = "",
 )
 
@@ -125,6 +134,12 @@ sealed class SafetyDecision {
         val reason: String,
         val appLabel: String,
         val actionSummary: String,
+        val voiceApprovalEligible: Boolean = false,
+        val approvalKind: ApprovalKind = ApprovalKind.OTHER,
+        val recipient: String? = null,
+        val appOrNumber: String? = null,
+        val messageText: String? = null,
+        val fingerprint: String = "",
     ) : SafetyDecision()
 
     data class Block(val reason: String) : SafetyDecision()
