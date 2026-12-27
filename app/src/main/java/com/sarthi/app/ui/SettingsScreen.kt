@@ -1,51 +1,85 @@
 package com.sarthi.app.ui
 
+import android.app.StatusBarManager
+import android.content.ComponentName
+import android.graphics.drawable.Icon
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.sarthi.app.R
+import com.sarthi.app.gemini.CloudflareImageSettingsCard
+import com.sarthi.app.gemini.QuotaDashboardState
 import com.sarthi.app.providers.JobRole
 import com.sarthi.app.providers.ProviderManagerUiState
 import com.sarthi.app.providers.ProviderSettingsSection
 import com.sarthi.app.providers.ProviderType
+import com.sarthi.app.voice.DefaultAssistantHelper
+import com.sarthi.app.voice.NexTeraTileService
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Organized Settings tab:
+ * - Missing permissions surfaced at the very top
+ * - Sections: AI & keys, Voice, Permissions, Safety, Data
+ * - Advanced options tucked cleanly inside collapsible rows
+ */
 @Composable
 fun SettingsScreen(
     uiState: MainUiState,
     dailyRequestCount: Int,
+    dailyRequestBudget: Int = 500,
+    quotaDashboard: QuotaDashboardState = QuotaDashboardState(),
+    isAccessibilityEnabled: Boolean = false,
+    notificationsGranted: Boolean = false,
+    isNotificationAccessEnabled: Boolean = false,
+    callingPermissionsGranted: Boolean = false,
+    hasFileAccess: Boolean = false,
+    tempFileCount: Int = 0,
+    tempBytes: Long = 0L,
+    contentPadding: PaddingValues = PaddingValues(),
     providerState: ProviderManagerUiState = ProviderManagerUiState(),
     onProviderSelected: (ProviderType) -> Unit = {},
     onProviderLabelChanged: (String) -> Unit = {},
@@ -60,6 +94,8 @@ fun SettingsScreen(
     onSaveKey: () -> Unit,
     onTestKey: () -> Unit,
     onClearKey: () -> Unit,
+    onSaveDailyBudget: (Int) -> Unit = {},
+    onOpenAiStudioLimits: () -> Unit = {},
     onPlannerModelChanged: (String) -> Unit,
     onFallbackModelChanged: (String) -> Unit,
     onLiveModelChanged: (String) -> Unit,
@@ -71,14 +107,47 @@ fun SettingsScreen(
     onAddKnowledge: () -> Unit,
     onDeleteKnowledge: (String) -> Unit,
     onResetKnowledge: () -> Unit,
-    onBack: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit = {},
+    onRequestNotifications: () -> Unit = {},
+    onOpenNotificationAccessSettings: () -> Unit = {},
+    onRequestCallingPermissions: () -> Unit = {},
+    onOpenFiles: () -> Unit = {},
+    onClearTempFiles: () -> Unit = {},
+    onOpenHistory: () -> Unit = {},
+    onClearHistory: () -> Unit = {},
+    onBack: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
     var showKeyText by remember { mutableStateOf(false) }
     var showForgetDialog by remember { mutableStateOf(false) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var budgetDraft by remember(dailyRequestBudget) { mutableStateOf(dailyRequestBudget.toString()) }
+    var tileStatus by remember { mutableStateOf<String?>(null) }
+
+    // Collapsible advanced sections (collapsed by default for clarity)
+    var advancedAiExpanded by remember { mutableStateOf(false) }
+    var advancedVoiceExpanded by remember { mutableStateOf(false) }
+    var knowledgeExpanded by remember { mutableStateOf(false) }
+
+    var assistantStatus by remember {
+        mutableStateOf(DefaultAssistantHelper.getStatus(context))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                assistantStatus = DefaultAssistantHelper.getStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     if (showForgetDialog) {
         AlertDialog(
             onDismissRequest = { showForgetDialog = false },
+            containerColor = Color(0xFF0C0C0F),
             title = { Text("Forget API key?") },
             text = { Text("This deletes your encrypted Gemini API key from this device.") },
             confirmButton = {
@@ -87,210 +156,319 @@ fun SettingsScreen(
                         showForgetDialog = false
                         onClearKey()
                     },
-                ) {
-                    Text("Forget key")
-                }
+                ) { Text("Forget key", color = NexTeraColors.IndicatorRed) }
             },
             dismissButton = {
-                TextButton(onClick = { showForgetDialog = false }) {
-                    Text("Cancel")
-                }
+                TextButton(onClick = { showForgetDialog = false }) { Text("Cancel") }
             },
         )
     }
 
-    Scaffold(
-        containerColor = Color.Transparent,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xBB000000),
-                    scrolledContainerColor = Color(0xEE000000),
-                ),
-                title = { Text("Settings") },
-                navigationIcon = {
-                    TextButton(onClick = onBack) {
-                        Text("Back")
-                    }
-                },
-            )
-        },
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (uiState.hasSavedKey) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                ),
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Stored key status",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (uiState.hasSavedKey) {
-                            "Key saved (encrypted with Android Keystore AES-256-GCM)"
-                        } else {
-                            "No API key saved"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = uiState.apiKeyInput,
-                onValueChange = onApiKeyChanged,
-                label = {
-                    Text(
-                        if (uiState.hasSavedKey) {
-                            "New Gemini API key (optional)"
-                        } else {
-                            "Gemini API key"
-                        },
-                    )
-                },
-                placeholder = { Text("Paste key from Google AI Studio") },
-                singleLine = true,
-                visualTransformation = if (showKeyText) {
-                    VisualTransformation.None
-                } else {
-                    PasswordVisualTransformation()
-                },
-                trailingIcon = {
-                    TextButton(onClick = { showKeyText = !showKeyText }) {
-                        Text(if (showKeyText) "Hide" else "Show")
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Button(
-                    onClick = onSaveKey,
-                    enabled = !uiState.isTesting && uiState.apiKeyInput.isNotBlank(),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Save key")
-                }
-                OutlinedButton(
-                    onClick = onTestKey,
-                    enabled = !uiState.isTesting,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    if (uiState.isTesting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Text("Test key")
-                    }
-                }
-            }
-
-            if (uiState.hasSavedKey) {
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            containerColor = Color(0xFF0C0C0F),
+            title = { Text("Delete all task history?") },
+            text = { Text("This permanently removes recorded tasks from this device.") },
+            confirmButton = {
                 TextButton(
-                    onClick = { showForgetDialog = true },
-                    enabled = !uiState.isTesting,
-                ) {
-                    Text("Forget key")
-                }
-            }
+                    onClick = {
+                        showClearHistoryDialog = false
+                        onClearHistory()
+                    },
+                ) { Text("Delete", color = NexTeraColors.IndicatorRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
 
-            Card(
+    val missingAnyPermission = !isAccessibilityEnabled || !notificationsGranted ||
+        !isNotificationAccessEnabled || !callingPermissionsGranted
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(contentPadding)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "Settings",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+        )
+
+        // 0. Missing permissions alert at the very top
+        if (missingAnyPermission) {
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xFF1A1010),
+                border = BorderStroke(1.dp, NexTeraColors.IndicatorRed.copy(alpha = 0.7f)),
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text("Daily usage", style = MaterialTheme.typography.titleSmall)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Today's Gemini requests: $dailyRequestCount",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-
-            uiState.statusBanner?.let { banner ->
-                val (containerColor, contentColor, title) = when (banner) {
-                    is KeyStatusBanner.Success -> Triple(
-                        MaterialTheme.colorScheme.secondaryContainer,
-                        MaterialTheme.colorScheme.onSecondaryContainer,
-                        "Success",
-                    )
-
-                    is KeyStatusBanner.Error -> Triple(
-                        MaterialTheme.colorScheme.errorContainer,
-                        MaterialTheme.colorScheme.onErrorContainer,
-                        "Error",
-                    )
-
-                    is KeyStatusBanner.Info -> Triple(
-                        MaterialTheme.colorScheme.surfaceVariant,
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                        "Status",
-                    )
-                }
-
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = containerColor,
-                        contentColor = contentColor,
-                    ),
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = when (banner) {
-                                is KeyStatusBanner.Success -> banner.message
-                                is KeyStatusBanner.Error -> banner.message
-                                is KeyStatusBanner.Info -> banner.message
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-            }
-
-            Text(
-                text = "Your key stays on this device encrypted with an Android Keystore AES key " +
-                    "and is sent only in the x-goog-api-key header to generativelanguage.googleapis.com. " +
-                    "\"Test key\" calls GET /v1beta/models?pageSize=1 (zero generation tokens). " +
-                    "If the field is blank, \"Test key\" tests your saved encrypted key.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StatusDot(active = false)
+                        Text(
+                            "Permissions needed",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                        )
+                    }
+                    if (!isAccessibilityEnabled) {
+                        Button(
+                            onClick = onOpenAccessibilitySettings,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) { Text("Enable Accessibility Service") }
+                    }
+                    if (!notificationsGranted) {
+                        OutlinedButton(
+                            onClick = onRequestNotifications,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) { Text("Enable Notifications (STOP & Reminders)") }
+                    }
+                    if (!isNotificationAccessEnabled) {
+                        OutlinedButton(
+                            onClick = onOpenNotificationAccessSettings,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) { Text("Enable Notification Access") }
+                    }
+                    if (!callingPermissionsGranted) {
+                        OutlinedButton(
+                            onClick = onRequestCallingPermissions,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) { Text("Enable Calling (Contacts & Phone)") }
+                    }
+                }
+            }
+        }
+
+        // 1. AI & KEYS
+        SectionHeaderText("AI & keys")
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = NexTeraColors.SurfaceCard,
+            border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StatusDot(active = uiState.hasSavedKey)
+                    Text(
+                        text = if (uiState.hasSavedKey) {
+                            "Gemini key saved (Keystore AES-256-GCM)"
+                        } else {
+                            "No Gemini API key saved"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                    )
+                }
+
+                OutlinedTextField(
+                    value = uiState.apiKeyInput,
+                    onValueChange = onApiKeyChanged,
+                    label = {
+                        Text(if (uiState.hasSavedKey) "Replace Gemini API key" else "Gemini API key")
+                    },
+                    placeholder = { Text("Paste key from Google AI Studio") },
+                    singleLine = true,
+                    visualTransformation = if (showKeyText) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        TextButton(
+                            onClick = { showKeyText = !showKeyText },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text(if (showKeyText) "Hide" else "Show") }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = onSaveKey,
+                        enabled = !uiState.isTesting && uiState.apiKeyInput.isNotBlank(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) { Text("Save key") }
+                    OutlinedButton(
+                        onClick = onTestKey,
+                        enabled = !uiState.isTesting,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) {
+                        if (uiState.isTesting) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text("Test key")
+                        }
+                    }
+                }
+
+                if (uiState.hasSavedKey) {
+                    TextButton(
+                        onClick = { showForgetDialog = true },
+                        enabled = !uiState.isTesting,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Forget key", color = NexTeraColors.IndicatorRed) }
+                }
+
+                uiState.statusBanner?.let { banner ->
+                    val (borderCol, msg) = when (banner) {
+                        is KeyStatusBanner.Success -> NexTeraColors.IndicatorGreen to banner.message
+                        is KeyStatusBanner.Error -> NexTeraColors.IndicatorRed to banner.message
+                        is KeyStatusBanner.Info -> NexTeraColors.BorderStrong to banner.message
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF141416),
+                        border = BorderStroke(1.dp, borderCol),
+                    ) {
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = Color.White, modifier = Modifier.padding(12.dp))
+                    }
+                }
+            }
+        }
+
+        // Daily quota & API health card (honest local tracking + AI Studio link)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = NexTeraColors.SurfaceCard,
+            border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Daily usage & health", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                    TextButton(
+                        onClick = onOpenAiStudioLimits,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("AI Studio →", color = NexTeraColors.TextSecondary) }
+                }
+                val ratio = if (dailyRequestBudget > 0) {
+                    (dailyRequestCount.toFloat() / dailyRequestBudget.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                Text(
+                    "$dailyRequestCount / $dailyRequestBudget requests today",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                )
+                LinearProgressIndicator(
+                    progress = { ratio },
+                    color = if (ratio >= 0.85f) NexTeraColors.IndicatorRed else Color.White,
+                    trackColor = Color(0xFF262626),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(4.dp)),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    QuotaMiniCol("Text", quotaDashboard.text.usedToday, quotaDashboard.text.statusLabel, quotaDashboard.text.isHealthy, Modifier.weight(1f))
+                    QuotaMiniCol("Actions", quotaDashboard.action.usedToday, quotaDashboard.action.statusLabel, quotaDashboard.action.isHealthy, Modifier.weight(1f))
+                    QuotaMiniCol("Images", quotaDashboard.image.usedToday, quotaDashboard.image.statusLabel, quotaDashboard.image.isHealthy, Modifier.weight(1f))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = budgetDraft,
+                        onValueChange = { budgetDraft = it.filter(Char::isDigit).take(6) },
+                        label = { Text("Daily budget") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val parsed = budgetDraft.toIntOrNull()
+                            if (parsed != null && parsed > 0) onSaveDailyBudget(parsed)
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Save") }
+                }
+            }
+        }
+
+        // Collapsible Advanced AI & Providers
+        CollapsibleSection(
+            title = "Advanced AI & providers",
+            subtitle = "Multi-provider keys, Cloudflare images, planner models & thinking",
+            expanded = advancedAiExpanded,
+            onToggle = { advancedAiExpanded = !advancedAiExpanded },
+        ) {
+            ProviderSettingsSection(
+                state = providerState,
+                onProviderSelected = onProviderSelected,
+                onLabelChanged = onProviderLabelChanged,
+                onSecretChanged = onProviderSecretChanged,
+                onPaidToggled = onProviderPaidToggled,
+                onAddKey = onProviderAddKey,
+                onTestKey = onProviderTestKey,
+                onToggleEnabled = onProviderToggleEnabled,
+                onDeleteKey = onProviderDeleteKey,
+                onSelectJobModel = onProviderSelectJobModel,
+            )
+
+            CloudflareImageSettingsCard()
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF101012),
+                border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Planner models", style = MaterialTheme.typography.titleSmall)
+                    Text("Planner models & thinking", style = MaterialTheme.typography.titleSmall, color = Color.White)
                     OutlinedTextField(
                         value = uiState.plannerModel,
                         onValueChange = onPlannerModelChanged,
@@ -305,36 +483,10 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
-                        value = uiState.liveModel,
-                        onValueChange = onLiveModelChanged,
-                        label = { Text("Live voice model (WebSocket)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = uiState.liveVoiceName,
-                        onValueChange = onLiveVoiceNameChanged,
-                        label = { Text("Live voice name (API studio voice)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        for (preset in listOf("Charon", "Orus", "Algenib", "Kore")) {
-                            OutlinedButton(
-                                onClick = { onLiveVoiceNameChanged(preset) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(preset, maxLines = 1, style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
                     Text(
-                        "Thinking level (higher = smarter logic, slightly slower): ${uiState.thinkingLevel}",
+                        "Thinking level: ${uiState.thinkingLevel}",
                         style = MaterialTheme.typography.labelMedium,
+                        color = NexTeraColors.TextSecondary,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -343,14 +495,14 @@ fun SettingsScreen(
                         for (level in listOf("low", "medium", "high")) {
                             OutlinedButton(
                                 onClick = { onThinkingLevelChanged(level) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(
-                                    if (uiState.thinkingLevel == level) "✓ $level" else level,
-                                    maxLines = 1,
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (uiState.thinkingLevel == level) Color.White else NexTeraColors.BorderSubtle,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                            ) { Text(level, maxLines = 1, style = MaterialTheme.typography.labelSmall) }
                         }
                     }
                     Row(
@@ -359,101 +511,375 @@ fun SettingsScreen(
                     ) {
                         OutlinedButton(
                             onClick = { onPlannerModelChanged("gemini-3.8-flash") },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("3.8 Flash")
-                        }
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                        ) { Text("3.8 Flash") }
                         OutlinedButton(
                             onClick = { onPlannerModelChanged("gemini-3.5-flash-lite") },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("3.5 Lite")
-                        }
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                        ) { Text("3.5 Lite") }
                     }
                     Button(
                         onClick = onSaveModels,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Save model settings")
-                    }
-                }
-            }
-
-            ProviderSettingsSection(
-                state = providerState,
-                onProviderSelected = onProviderSelected,
-                onLabelChanged = onProviderLabelChanged,
-                onSecretChanged = onProviderSecretChanged,
-                onPaidToggled = onProviderPaidToggled,
-                onAddKey = onProviderAddKey,
-                onTestKey = onProviderTestKey,
-                onToggleEnabled = onProviderToggleEnabled,
-                onDeleteKey = onProviderDeleteKey,
-                onSelectJobModel = onProviderSelectJobModel,
-            )
-
-            com.sarthi.app.gemini.CloudflareImageSettingsCard()
-
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Local knowledge base", style = MaterialTheme.typography.titleSmall)
-                        TextButton(onClick = onResetKnowledge) {
-                            Text("Reset defaults")
-                        }
-                    }
-                    Text(
-                        text = "Stored only on this device. Used by NexTera Voice and tasks to answer questions about you and its developer.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = uiState.knowledgeKeyInput,
-                        onValueChange = onKnowledgeKeyChanged,
-                        label = { Text("Topic / label (e.g., Email, College)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = uiState.knowledgeValueInput,
-                        onValueChange = onKnowledgeValueChanged,
-                        label = { Text("Detail") },
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Button(
-                        onClick = onAddKnowledge,
-                        enabled = uiState.knowledgeKeyInput.isNotBlank() && uiState.knowledgeValueInput.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Save to knowledge base")
-                    }
-                    for (entry in uiState.knowledgeEntries) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(entry.key, style = MaterialTheme.typography.labelMedium)
-                                Text(
-                                    entry.value,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            TextButton(onClick = { onDeleteKnowledge(entry.id) }) {
-                                Text("Delete")
-                            }
-                        }
-                    }
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) { Text("Save model settings") }
                 }
             }
         }
+
+        // 2. VOICE
+        SectionHeaderText("Voice")
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = NexTeraColors.SurfaceCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(
+                1.dp,
+                if (assistantStatus.isDefaultAssistant) NexTeraColors.IndicatorGreen else NexTeraColors.BorderSubtle,
+            ),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StatusDot(active = assistantStatus.isDefaultAssistant)
+                    Text("Default digital assistant", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                }
+                Text(
+                    text = if (assistantStatus.isDefaultAssistant) {
+                        "Set as default assistant."
+                    } else {
+                        "Not set (current: ${DefaultAssistantHelper.currentHolderLabel(context, assistantStatus.currentHolderPackage)}). No wake word; mic stays off until invoked."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NexTeraColors.TextSecondary,
+                )
+                Button(
+                    onClick = {
+                        if (!DefaultAssistantHelper.openDefaultAssistantSettings(context)) {
+                            Toast.makeText(context, "Could not open assistant settings.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                ) {
+                    Text(if (assistantStatus.isDefaultAssistant) "Manage default assistant" else "Set as default assistant")
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = NexTeraColors.SurfaceCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Quick Settings tile", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                Text(
+                    "Start or stop Live Voice in one tap from your notification shade.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NexTeraColors.TextSecondary,
+                )
+                OutlinedButton(
+                    onClick = {
+                        val sbm = context.getSystemService(StatusBarManager::class.java)
+                        if (sbm == null) {
+                            tileStatus = "StatusBarManager unavailable."
+                            return@OutlinedButton
+                        }
+                        sbm.requestAddTileService(
+                            ComponentName(context, NexTeraTileService::class.java),
+                            "NexTera Voice",
+                            Icon.createWithResource(context, R.drawable.ic_nextera_tile),
+                            ContextCompat.getMainExecutor(context),
+                        ) { result ->
+                            val msg = when (result) {
+                                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Quick Settings tile added."
+                                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "Tile is already in Quick Settings."
+                                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> "Tile not added."
+                                else -> "Could not add tile (code $result)."
+                            }
+                            tileStatus = msg
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                ) { Text("Add Quick Settings tile") }
+                tileStatus?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextSecondary)
+                }
+            }
+        }
+
+        CollapsibleSection(
+            title = "Advanced voice",
+            subtitle = "${uiState.liveVoiceName} • ${uiState.liveModel}",
+            expanded = advancedVoiceExpanded,
+            onToggle = { advancedVoiceExpanded = !advancedVoiceExpanded },
+        ) {
+            OutlinedTextField(
+                value = uiState.liveModel,
+                onValueChange = onLiveModelChanged,
+                label = { Text("Live voice model (WebSocket)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = uiState.liveVoiceName,
+                onValueChange = onLiveVoiceNameChanged,
+                label = { Text("Live voice name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (preset in listOf("Charon", "Orus", "Algenib", "Kore")) {
+                    OutlinedButton(
+                        onClick = { onLiveVoiceNameChanged(preset) },
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.liveVoiceName == preset) Color.White else NexTeraColors.BorderSubtle,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) { Text(preset, maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+                }
+            }
+            Button(
+                onClick = onSaveModels,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+            ) { Text("Save voice settings") }
+        }
+
+        // 3. PERMISSIONS
+        SectionHeaderText("Permissions")
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = NexTeraColors.SurfaceCard,
+            border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+        ) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                PermissionRow("Accessibility Service", isAccessibilityEnabled, onOpenAccessibilitySettings)
+                PermissionRow("Notifications (STOP & Reminders)", notificationsGranted, onRequestNotifications)
+                PermissionRow("Notification Access", isNotificationAccessEnabled, onOpenNotificationAccessSettings)
+                PermissionRow("Calling (Contacts & Phone)", callingPermissionsGranted, onRequestCallingPermissions)
+                PermissionRow("File access (optional)", hasFileAccess, onOpenFiles)
+                PermissionRow(
+                    "Default digital assistant",
+                    assistantStatus.isDefaultAssistant,
+                    { DefaultAssistantHelper.openDefaultAssistantSettings(context) },
+                )
+            }
+        }
+
+        // 4. SAFETY
+        SectionHeaderText("Safety")
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = NexTeraColors.SurfaceCard,
+            border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    NexTeraLineIcon(iconRes = R.drawable.ic_line_shield, tint = Color.White, size = 20.dp)
+                    Text("Built-in protections (always active)", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                }
+                Text(
+                    "• Banking, UPI, payment, and password apps are blocked.\n" +
+                        "• Destructive actions and file reads always require a manual Allow tap.\n" +
+                        "• Calls/messages ask once before executing.\n" +
+                        "• STOP immediately cancels voice and running tasks.\n" +
+                        "• No wake word and no background screen reading.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NexTeraColors.TextSecondary,
+                )
+            }
+        }
+
+        // 5. DATA
+        SectionHeaderText("Data")
+        CollapsibleSection(
+            title = "Local knowledge base",
+            subtitle = "${uiState.knowledgeEntries.size} saved entries (on-device only)",
+            expanded = knowledgeExpanded,
+            onToggle = { knowledgeExpanded = !knowledgeExpanded },
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(
+                    onClick = onResetKnowledge,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Reset defaults") }
+            }
+            OutlinedTextField(
+                value = uiState.knowledgeKeyInput,
+                onValueChange = onKnowledgeKeyChanged,
+                label = { Text("Topic / label") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = uiState.knowledgeValueInput,
+                onValueChange = onKnowledgeValueChanged,
+                label = { Text("Detail") },
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                onClick = onAddKnowledge,
+                enabled = uiState.knowledgeKeyInput.isNotBlank() && uiState.knowledgeValueInput.isNotBlank(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+            ) { Text("Save entry") }
+            for (entry in uiState.knowledgeEntries) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(entry.key, style = MaterialTheme.typography.labelMedium, color = Color.White)
+                        Text(entry.value, style = MaterialTheme.typography.bodySmall, color = NexTeraColors.TextSecondary)
+                    }
+                    TextButton(
+                        onClick = { onDeleteKnowledge(entry.id) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Delete", color = NexTeraColors.IndicatorRed) }
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = NexTeraColors.SurfaceCard,
+            border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Temp extracted files", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                        Text(
+                            "$tempFileCount file(s) • $tempBytes B (auto-cleared)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NexTeraColors.TextSecondary,
+                        )
+                    }
+                    TextButton(
+                        onClick = onClearTempFiles,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Clear", color = NexTeraColors.IndicatorRed) }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenHistory,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) { Text("View history") }
+                    OutlinedButton(
+                        onClick = { showClearHistoryDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) { Text("Clear history", color = NexTeraColors.IndicatorRed) }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun QuotaMiniCol(
+    label: String,
+    used: Int,
+    status: String,
+    healthy: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextMuted)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            StatusDot(active = healthy, size = 6.dp)
+            Text(
+                "$used • $status",
+                style = MaterialTheme.typography.labelSmall,
+                color = NexTeraColors.TextPrimary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionRow(
+    title: String,
+    granted: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        StatusDot(active = granted)
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.White,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = if (granted) "On" else "Fix",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (granted) NexTeraColors.TextSecondary else NexTeraColors.IndicatorRed,
+        )
     }
 }

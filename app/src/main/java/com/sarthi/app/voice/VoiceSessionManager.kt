@@ -42,6 +42,7 @@ import com.sarthi.app.safety.KillSwitchController
 import com.sarthi.app.safety.OverlayControlCallbacks
 import com.sarthi.app.ui.ResultCard
 import com.sarthi.app.ui.ResultCardParser
+import com.sarthi.app.ui.resolveVisualState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -260,6 +261,7 @@ object VoiceSessionManager {
         stateJob = scope.launch {
             client.connectionState.collect { connState ->
                 _uiState.update { it.copy(connectionState = connState) }
+                NexTeraTileService.requestRefresh(appCtx)
             }
         }
         resumptionJob = scope.launch {
@@ -306,6 +308,19 @@ object VoiceSessionManager {
                     }
                     runCatching { appCtx.startActivity(intent) }
                 },
+                onOpenResearch = {
+                    val intent = Intent(appCtx, MainActivity::class.java).apply {
+                        action = MainActivity.ACTION_OPEN_RESEARCH
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                    runCatching { appCtx.startActivity(intent) }
+                },
+                onSubmitText = { text ->
+                    touchActivity()
+                    _uiState.update { it.copy(lastUserTranscript = text, isThinking = true) }
+                    liveClient?.sendTextUpdate(text)
+                    syncBottomBar()
+                },
                 onStopAll = {
                     activeTaskJob?.cancel()
                     activeTaskJob = null
@@ -331,6 +346,7 @@ object VoiceSessionManager {
             systemInstruction = liveInstruction,
         )
         Log.i(TAG, "VoiceSessionManager started (model=$liveModel, voice=$voiceName)")
+        NexTeraTileService.requestRefresh(appCtx)
         return true
     }
 
@@ -461,6 +477,7 @@ object VoiceSessionManager {
         val caption = state.lastModelTranscript.takeIf { it.isNotBlank() }
             ?: state.lastUserTranscript.takeIf { it.isNotBlank() }
         val animating = state.isRunning && (state.isSpeaking || taskRunning || state.isScreenSharing || !state.isMuted)
+        SarthiAccessibilityService.updateVoiceVisualState(resolveVisualState(state, lastTaskState))
         SarthiAccessibilityService.updateVoiceBottomBar(
             visible = state.isRunning,
             isScreenSharing = state.isScreenSharing,
@@ -501,6 +518,7 @@ object VoiceSessionManager {
                 hasResumptionHandle = false,
             )
         }
+        SarthiAccessibilityService.updateVoiceVisualState(com.sarthi.app.ui.NexTeraVisualState.IDLE)
         SarthiAccessibilityService.updateVoiceBottomBar(
             visible = false,
             isScreenSharing = false,
@@ -508,6 +526,7 @@ object VoiceSessionManager {
             statusText = null,
         )
         Log.i(TAG, "VoiceSessionManager stopped")
+        appContext?.let(NexTeraTileService::requestRefresh)
     }
 
     private fun handleLiveEvent(
@@ -870,12 +889,12 @@ object VoiceSessionManager {
                                 },
                             )
                             _latestResultCard.value = card
-                            SarthiAccessibilityService.showResultCardBubble(card)
+                            SarthiAccessibilityService.showFilesModeInBubble(query, matches)
                             buildJsonObject {
                                 put("status", "ok")
                                 put("count", matches.size)
                                 put("files", lines)
-                                put("message", "Shown in floating card. Mention the top match(es) briefly. If the user asked for details/summary of a specific file, call read_file_summary now.")
+                                put("message", "Shown inside the bubble Files mode. Mention the top match(es) briefly. If the user asked for details/summary of a specific file, call read_file_summary now.")
                             }
                         }
                     }

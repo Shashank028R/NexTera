@@ -336,21 +336,21 @@ class ChatViewModel(
         val prompt = _uiState.value.inputText.trim()
         if (prompt.isEmpty() || _uiState.value.isGenerating) return
         val apiKey = apiKeyStore.loadKey().orEmpty()
-        val cfConfigured = com.sarthi.app.gemini.CloudflareImageStore.create(context).loadConfig().isConfigured
-        if (apiKey.isBlank() && !cfConfigured) {
+        if (!com.sarthi.app.gemini.ImageGenerationHelper.isConfigured(context, apiKey)) {
             _uiState.update { it.copy(statusNotice = "Add Cloudflare Image AI or Gemini API key in Settings first.") }
             return
         }
 
         val attachedB64 = _uiState.value.attachedImageBase64
         val appCtx = context.applicationContext
+        val providerLabel = com.sarthi.app.gemini.ImageGenerationHelper.activeProviderSummary(appCtx, apiKey)
         _uiState.update {
             it.copy(
                 inputText = "",
                 attachedImageBase64 = null,
                 attachedImageName = null,
                 isGenerating = true,
-                statusNotice = if (cfConfigured) "Generating image with Cloudflare…" else "Generating image…",
+                statusNotice = "Generating image ($providerLabel)…",
             )
         }
 
@@ -375,38 +375,28 @@ class ChatViewModel(
                         id = placeholderId,
                         conversationId = convId,
                         role = "model",
-                        text = "Generating image with Nano Banana…",
+                        text = "Generating image…",
                         source = "text",
                         createdAtMs = now + 1,
                     ),
                 )
-                RequestCounter.recordRequest(com.sarthi.app.gemini.QuotaCategory.IMAGE)
-                val res = UnifiedImageGenerator.generate(
-                    context = appCtx,
-                    geminiApiKey = apiKey,
-                    prompt = prompt,
-                    referenceImageBase64 = attachedB64,
-                )
-                when (res) {
-                    is ImageGenResult.Success -> {
-                        RequestCounter.recordCategoryStatus(com.sarthi.app.gemini.QuotaCategory.IMAGE, 200)
-                        val savedFile = withContext(Dispatchers.IO) {
-                            NanoBananaImageClient.savePrivateImage(appCtx, res.bytes, res.mimeType)
-                        }
-                        val caption = res.caption?.takeIf { it.isNotBlank() } ?: "$prompt (${res.modelUsed})"
+                when (
+                    val res = com.sarthi.app.gemini.ImageGenerationHelper.generateAndSave(
+                        context = appCtx,
+                        geminiApiKey = apiKey,
+                        prompt = prompt,
+                        referenceImageBase64 = attachedB64,
+                    )
+                ) {
+                    is com.sarthi.app.gemini.SharedImageGenOutcome.Success -> {
                         dao.updateMessageText(
                             placeholderId,
-                            NanoBananaImageClient.formatChatMessageWithImage(savedFile.absolutePath, caption),
+                            NanoBananaImageClient.formatChatMessageWithImage(res.file.absolutePath, res.caption),
                         )
                         dao.touchConversation(convId, System.currentTimeMillis())
                         _uiState.update { it.copy(statusNotice = "Image ready (${res.modelUsed}).") }
                     }
-                    is ImageGenResult.Failure -> {
-                        RequestCounter.recordCategoryStatus(
-                            com.sarthi.app.gemini.QuotaCategory.IMAGE,
-                            res.httpCode ?: 500,
-                            res.message,
-                        )
+                    is com.sarthi.app.gemini.SharedImageGenOutcome.Failure -> {
                         dao.updateMessageText(placeholderId, "Image generation error: ${res.message}")
                         _uiState.update { it.copy(statusNotice = res.message) }
                     }

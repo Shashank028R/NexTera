@@ -26,8 +26,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
+import com.sarthi.app.files.FileIndexEntry
 import com.sarthi.app.gemini.GroundedSource
 import com.sarthi.app.notifications.NexTeraNotificationListenerService
+import com.sarthi.app.ui.NexTeraVisualState
 import com.sarthi.app.ui.ResultCard
 import com.sarthi.app.ui.ResultCardParser
 import com.sarthi.app.safety.ActionResult
@@ -96,9 +98,21 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                screenOffFlag = true
-                Log.i(TAG, "ACTION_SCREEN_OFF detected; flagging task pause")
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOffFlag = true
+                    if (::overlayManager.isInitialized) {
+                        overlayManager.setScreenOff(true)
+                    }
+                    Log.i(TAG, "ACTION_SCREEN_OFF detected; pausing orb animations and flagging task pause")
+                }
+
+                Intent.ACTION_SCREEN_ON -> {
+                    if (::overlayManager.isInitialized) {
+                        overlayManager.setScreenOff(false)
+                    }
+                    Log.i(TAG, "ACTION_SCREEN_ON detected; resuming orb state")
+                }
             }
         }
     }
@@ -137,7 +151,11 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
 
         overlayManager.showKillSwitch()
         runCatching {
-            registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            registerReceiver(screenOffReceiver, filter)
         }
         instance = this
         _isConnected.value = true
@@ -1087,6 +1105,20 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
                     service.overlayManager.updateVoiceAudioLevel(level)
                 }
             }
+        }
+
+        fun updateVoiceVisualState(state: NexTeraVisualState) {
+            instance?.let { service ->
+                if (service::overlayManager.isInitialized) {
+                    service.overlayManager.updateVisualState(state)
+                }
+            }
+        }
+
+        fun showFilesModeInBubble(query: String, matches: List<FileIndexEntry>) {
+            val service = instance ?: return
+            if (!service::overlayManager.isInitialized) return
+            service.overlayManager.showFilesMode(query, matches)
         }
 
         fun updateVoiceBottomBar(

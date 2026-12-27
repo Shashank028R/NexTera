@@ -4,34 +4,43 @@ import android.Manifest
 import android.animation.LayoutTransition
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.widget.ImageView
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.text.InputType
+import android.text.TextUtils
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -39,12 +48,19 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.sarthi.app.MainActivity
+import com.sarthi.app.files.FileIndexEntry
+import com.sarthi.app.files.PhoneFileHelper
 import com.sarthi.app.gemini.GroundedSource
+import com.sarthi.app.gemini.NanoBananaImageClient
+import com.sarthi.app.ui.NexTeraVisualState
 import com.sarthi.app.ui.ResultCard
 import com.sarthi.app.ui.ResultCardParser
-import com.sarthi.app.ui.ResultSourceLink
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -52,16 +68,101 @@ data class OverlayControlCallbacks(
     val onToggleScreenShare: () -> Unit,
     val onToggleMute: () -> Unit,
     val onOpenKeyboard: () -> Unit = {},
+    val onOpenResearch: () -> Unit = {},
+    val onSubmitText: (String) -> Unit = {},
     val onStopAll: () -> Unit = {},
 )
 
+private data class OverlayPalette(
+    val isDark: Boolean,
+    val surface: Int,
+    val surfaceBottom: Int,
+    val sheenTop: Int,
+    val confirmSurface: Int,
+    val cardSurface: Int,
+    val chipSurface: Int,
+    val border: Int,
+    val borderStrong: Int,
+    val textPrimary: Int,
+    val textSecondary: Int,
+    val accentFg: Int,
+    val accentBg: Int,
+    val green: Int = Color.parseColor("#22C55E"),
+    val red: Int = Color.parseColor("#EF4444"),
+) {
+    companion object {
+        fun from(context: Context): OverlayPalette {
+            val nightMask = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            val isDark = nightMask != Configuration.UI_MODE_NIGHT_NO
+            return if (isDark) {
+                OverlayPalette(
+                    isDark = true,
+                    surface = Color.parseColor("#C40A0A0D"),
+                    surfaceBottom = Color.parseColor("#D4050507"),
+                    sheenTop = Color.parseColor("#24FFFFFF"),
+                    confirmSurface = Color.parseColor("#DE0A0A0D"),
+                    cardSurface = Color.parseColor("#6E16161A"),
+                    chipSurface = Color.parseColor("#7A202025"),
+                    border = Color.parseColor("#3DFFFFFF"),
+                    borderStrong = Color.parseColor("#75FFFFFF"),
+                    textPrimary = Color.WHITE,
+                    textSecondary = Color.parseColor("#D4D4D8"),
+                    accentFg = Color.BLACK,
+                    accentBg = Color.WHITE,
+                )
+            } else {
+                OverlayPalette(
+                    isDark = false,
+                    surface = Color.parseColor("#CCF8F8FA"),
+                    surfaceBottom = Color.parseColor("#D9ECECF0"),
+                    sheenTop = Color.parseColor("#55FFFFFF"),
+                    confirmSurface = Color.parseColor("#E8FFFFFF"),
+                    cardSurface = Color.parseColor("#80FFFFFF"),
+                    chipSurface = Color.parseColor("#85E4E4E7"),
+                    border = Color.parseColor("#26000000"),
+                    borderStrong = Color.parseColor("#59000000"),
+                    textPrimary = Color.BLACK,
+                    textSecondary = Color.parseColor("#3F3F46"),
+                    accentFg = Color.WHITE,
+                    accentBg = Color.BLACK,
+                )
+            }
+        }
+    }
+}
+
+private class UnifiedBubbleRoot(
+    context: Context,
+    private val onOutsideTouch: () -> Unit,
+    private val onBackPressed: () -> Boolean,
+) : LinearLayout(context) {
+
+    override fun onTouchEvent(event: MotionEvent?): Boolean {
+        if (event?.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+            onOutsideTouch()
+            return true
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent?): Boolean {
+        if (event?.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+            if (onBackPressed()) return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+}
+
 /**
- * Displays:
- * - Idle: static compact red STOP pill (ZERO animation loop).
- * - Active voice/task: collapsible Gemini-like bottom floating bar with Screen Share,
- *   Mic Mute, current status/step, Collapse/Expand, and STOP.
- * - Highlight ring ("show me where") and 30s touch-only Allow/Deny confirmation card.
- * All overlay windows are TYPE_ACCESSIBILITY_OVERLAY and hidden from ScreenReader.
+ * Unified floating overlay surface for NexTera:
+ * - Collapsed orb: draggable 64dp FluidOrbView with edge snapping and layered monochrome glow
+ *   reacting to real mic/speaker levels and NexTeraVisualState.
+ * - Expanded bubble: single morphing (~300ms) surface containing Chat/Type, Files (with inline
+ *   search + results + tap-Allow read-confirmation card), Result (web/task cards), and Image modes,
+ *   plus the 6 core controls: Talk, Type, Files, Share, Research, Stop.
+ * - Safety: confirmCardView stays untouched & never approves on outside touch; STOP stays reachable;
+ *   all overlay windows remain excluded from screen reading and dodge automated tap targets.
+ * - Performance: zero animation loops while idle, screen off, or system reduced-animation is enabled.
  */
 class SafetyOverlayManager(
     private val context: Context,
@@ -71,55 +172,86 @@ class SafetyOverlayManager(
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     private val keyguardManager = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val approvalController = VoiceApprovalController()
     private val readoutSpeaker = ApprovalReadoutSpeaker(context)
 
+    // Compact STOP pill (used only for text-only tasks when Voice bar is hidden)
     private var pillContainer: LinearLayout? = null
     private var pillStatusLabel: TextView? = null
     private var pillBackground: GradientDrawable? = null
     private var pillParams: WindowManager.LayoutParams? = null
     private var glowAnimator: ValueAnimator? = null
-    private var pulseAnimator: ValueAnimator? = null
     private var snapAnimator: ValueAnimator? = null
 
-    private var bottomBarContainer: LinearLayout? = null
-    private var bottomBarBackground: GradientDrawable? = null
-    private var screenShareBtn: TextView? = null
-    private var muteBtn: TextView? = null
-    private var barStatusText: TextView? = null
-    private var barStatusDot: View? = null
-    private var barTopChip: TextView? = null
-    private var barCollapseChip: TextView? = null
-    private var barCaptionCard: LinearLayout? = null
-    private var barCaptionText: TextView? = null
-    private var barWaveform: VoiceWaveformView? = null
-    private var collapseBtn: TextView? = null
+    // Collapsed draggable FluidOrbView
     private var collapsedBubble: LinearLayout? = null
-    private var collapsedBubbleBg: GradientDrawable? = null
-    private var collapsedBubbleDot: View? = null
-    private var collapsedWaveform: VoiceWaveformView? = null
+    private var collapsedOrbView: FluidOrbView? = null
     private var collapsedBubbleParams: WindowManager.LayoutParams? = null
     private var dismissTargetView: TextView? = null
     private var lastBubbleX: Int = -1
     private var lastBubbleY: Int = -1
+
+    // Single unified expanded bubble
+    private var bottomBarContainer: UnifiedBubbleRoot? = null
+    private var bottomBarParams: WindowManager.LayoutParams? = null
+    private var headerWaveform: VoiceWaveformView? = null
+    private var headerStatusDot: View? = null
+    private var headerStatusText: TextView? = null
+    private var modeContentHost: LinearLayout? = null
+    private var typeInputRow: LinearLayout? = null
+    private var typeEditText: EditText? = null
+    private var talkActionBtn: TextView? = null
+    private var typeActionBtn: TextView? = null
+    private var filesActionBtn: TextView? = null
+    private var shareActionBtn: TextView? = null
+    private var researchActionBtn: TextView? = null
+    private var stopActionBtn: TextView? = null
+
+    // Overlay state
+    private var activeMode: BubbleMode = BubbleMode.CHAT
     private var isBarCollapsed: Boolean = false
     private var isBarVisible: Boolean = false
-    private var isCaptionDismissed: Boolean = false
+    private var isTypeInputOpen: Boolean = false
+    private var isBubbleFocusable: Boolean = false
+    private var isScreenOff: Boolean = false
+    private var currentVisualState: NexTeraVisualState = NexTeraVisualState.IDLE
     private var lastScreenSharing: Boolean = false
     private var lastMuted: Boolean = false
     private var lastStatus: String? = null
     private var lastCaption: String? = null
     private var lastAudioLevel: Float = 0f
     private var lastAnimating: Boolean = false
+    private var isDarkPaletteCached: Boolean = true
     private var controlCallbacks: OverlayControlCallbacks? = null
 
-    private var activeConfirmBadgeUpdater: ((String, Long) -> Unit)? = null
-    private var confirmCardView: View? = null
-    private var searchBubbleView: View? = null
-    private var generatedImageBubbleView: View? = null
+    // Inline Files mode state (merged from the old separate searchBubbleView)
+    private var filesQueryText: String = ""
+    private var filesResults: List<FileIndexEntry> = emptyList()
+    private var filesSearching: Boolean = false
+    private var filesStatusMessage: String? = null
+    private var pendingFileConsentEntry: FileIndexEntry? = null
+    private var filesSummaryTitle: String? = null
+    private var filesSummaryBody: String? = null
+    private var filesSummaryCitations: List<String> = emptyList()
+    private var filesSummarizing: Boolean = false
+
+    // Merged Result mode state
+    private var latestResultCard: ResultCard? = null
+    private var latestResultCopyHandler: ((String) -> Unit)? = null
+    private var latestResultShareHandler: ((String) -> Unit)? = null
+    private var latestResultOpenUrlHandler: ((String) -> Unit)? = null
+    private var latestResultOpenFullHandler: (() -> Unit)? = null
+
+    // Merged Image mode state
     private var lastGeneratedImageFile: java.io.File? = null
     private var lastGeneratedImagePrompt: String? = null
+
+    // SafetyGate confirmation & highlight ring
+    private var activeConfirmBadgeUpdater: ((String, Long) -> Unit)? = null
+    private var confirmCardView: View? = null
     private var highlightView: View? = null
     private var highlightDismissRunnable: Runnable? = null
     private var activeConfirmDeferred: CompletableDeferred<Boolean>? = null
@@ -131,8 +263,7 @@ class SafetyOverlayManager(
             approvalController.cancelActive()
             activeConfirmDeferred?.complete(false)
             dismissConfirmCardInternal()
-            dismissSearchBubbleInternal()
-            dismissGeneratedImageBubbleInternal(clearSaved = true)
+            clearTransientBubbleState(clearImage = true, clearFiles = false)
             dismissHighlightInternal()
             Toast.makeText(context, "NexTera stopped", Toast.LENGTH_SHORT).show()
         }
@@ -142,11 +273,6 @@ class SafetyOverlayManager(
         controlCallbacks = callbacks
     }
 
-    /**
-     * Registers kill-switch listener and optional notification.
-     * Does NOT show the floating STOP bubble on idle; it only appears while
-     * Voice or an active task is running.
-     */
     fun showKillSwitch() {
         killSwitch.addStopListener(stopListener)
         mainHandler.post {
@@ -154,10 +280,71 @@ class SafetyOverlayManager(
         }
     }
 
-    /**
-     * Shows or hides the collapsible bottom bar while Live Voice is running over other apps.
-     * When hidden, no idle STOP pill is left on screen.
-     */
+    fun setScreenOff(screenOff: Boolean) {
+        mainHandler.post {
+            isScreenOff = screenOff
+            syncMotionState()
+        }
+    }
+
+    fun updateVisualState(state: NexTeraVisualState) {
+        mainHandler.post {
+            currentVisualState = state
+            syncMotionState()
+            if (isBarVisible && !isBarCollapsed && bottomBarContainer != null) {
+                updateHeaderAndActions()
+            }
+        }
+    }
+
+    private fun isReducedMotion(): Boolean = runCatching {
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }.getOrDefault(false)
+
+    private fun effectiveVisualState(): NexTeraVisualState {
+        if (currentVisualState != NexTeraVisualState.IDLE) return currentVisualState
+        return when {
+            !isBarVisible && !lastAnimating -> NexTeraVisualState.IDLE
+            lastMuted -> NexTeraVisualState.IDLE
+            lastAnimating -> NexTeraVisualState.LISTENING
+            else -> NexTeraVisualState.IDLE
+        }
+    }
+
+    private fun hasPendingApproval(): Boolean =
+        confirmCardView != null || pendingFileConsentEntry != null
+
+    private fun syncMotionState() {
+        val palette = OverlayPalette.from(context)
+        val reduced = isReducedMotion()
+        val state = effectiveVisualState()
+        val allowAnim = OrbAnimationPolicy.shouldAnimate(
+            state = state,
+            isMuted = lastMuted,
+            isScreenOff = isScreenOff,
+            isReducedMotion = reduced,
+        )
+        collapsedOrbView?.updateState(
+            state = state,
+            level = lastAudioLevel,
+            muted = lastMuted,
+            darkTheme = palette.isDark,
+            screenOff = isScreenOff,
+            reducedMotion = reduced,
+        )
+        headerWaveform?.setBarColor(palette.textPrimary)
+        headerWaveform?.updateState(
+            level = lastAudioLevel,
+            isActive = allowAnim && lastAnimating,
+            isMuted = lastMuted,
+            isScreenOff = isScreenOff,
+            isReducedMotion = reduced,
+        )
+        if (!allowAnim) {
+            stopGlowAnimation()
+        }
+    }
+
     fun updateVoiceBottomBar(
         visible: Boolean,
         isScreenSharing: Boolean,
@@ -170,12 +357,11 @@ class SafetyOverlayManager(
             isBarVisible = visible
             lastScreenSharing = isScreenSharing
             lastMuted = isMuted
-            val cleanCaption = captionText?.trim()?.takeIf { it.isNotEmpty() }?.take(360)
-            if (cleanCaption != null && cleanCaption != lastCaption) {
-                isCaptionDismissed = false
-            }
+            val cleanCaption = captionText?.trim()?.takeIf { it.isNotEmpty() }?.take(420)
             lastStatus = statusText
-            lastCaption = cleanCaption
+            if (cleanCaption != null) {
+                lastCaption = cleanCaption
+            }
             lastAnimating = isAnimating
             if (visible) {
                 removeViewSafely(pillContainer)
@@ -187,41 +373,53 @@ class SafetyOverlayManager(
                     showOrUpdateCollapsedBubbleInternal()
                 } else {
                     hideCollapsedBubbleInternal()
-                    showOrUpdateBottomBarInternal()
+                    showOrUpdateUnifiedBubbleInternal()
                 }
             } else {
-                isBarCollapsed = false
-                hideBottomBarInternal()
+                // Keep bubble visible only if user explicitly opened a transient mode or pending file consent.
+                if (pendingFileConsentEntry == null) {
+                    isBarCollapsed = false
+                    isTypeInputOpen = false
+                    hideBottomBarInternal()
+                }
             }
+            syncMotionState()
         }
     }
 
-    /**
-     * Re-clamps & re-snaps the floating bubble after rotation / screen size change.
-     */
     fun onScreenConfigChanged() {
         mainHandler.post {
-            val bubble = collapsedBubble ?: return@post
-            val params = collapsedBubbleParams ?: return@post
-            val dm = context.resources.displayMetrics
-            val size = dp(BUBBLE_SIZE_DP)
-            params.x = FloatingBubbleGeometry.snapToHorizontalEdge(params.x, size, dm.widthPixels, dp(8))
-            params.y = params.y.coerceIn(dp(48), (dm.heightPixels - size - dp(80)).coerceAtLeast(dp(48)))
-            lastBubbleX = params.x
-            lastBubbleY = params.y
-            runCatching { windowManager.updateViewLayout(bubble, params) }
+            val palette = OverlayPalette.from(context)
+            val themeChanged = palette.isDark != isDarkPaletteCached
+            isDarkPaletteCached = palette.isDark
+            val bubble = collapsedBubble
+            val params = collapsedBubbleParams
+            if (bubble != null && params != null) {
+                val dm = context.resources.displayMetrics
+                val size = dp(ORB_SIZE_DP)
+                params.x = FloatingBubbleGeometry.snapToHorizontalEdge(params.x, size, dm.widthPixels, dp(8))
+                params.y = params.y.coerceIn(dp(48), (dm.heightPixels - size - dp(80)).coerceAtLeast(dp(48)))
+                lastBubbleX = params.x
+                lastBubbleY = params.y
+                runCatching { windowManager.updateViewLayout(bubble, params) }
+            }
+            if (themeChanged && bottomBarContainer != null) {
+                // Rebuild unified bubble cleanly with updated dark/light palette.
+                hideExpandedPanelOnly()
+                if (isBarVisible && !isBarCollapsed) {
+                    showOrUpdateUnifiedBubbleInternal()
+                }
+            }
+            syncMotionState()
         }
     }
 
-    /**
-     * Slides the collapsed bubble out of the way before an automated tap/type target executes.
-     */
     fun avoidBounds(target: Rect) {
         mainHandler.post {
             val bubble = collapsedBubble ?: return@post
             val params = collapsedBubbleParams ?: return@post
             val dm = context.resources.displayMetrics
-            val size = dp(BUBBLE_SIZE_DP)
+            val size = dp(ORB_SIZE_DP)
             val newY = FloatingBubbleGeometry.chooseNonOverlappingY(
                 currentX = params.x,
                 currentY = params.y,
@@ -244,39 +442,37 @@ class SafetyOverlayManager(
     fun updateVoiceAudioLevel(level: Float) {
         lastAudioLevel = level.coerceIn(0f, 1f)
         mainHandler.post {
-            val active = lastAnimating && !lastMuted
-            barWaveform?.updateState(lastAudioLevel, active, lastMuted)
-            collapsedWaveform?.updateState(lastAudioLevel, active, lastMuted)
+            syncMotionState()
         }
     }
 
     private fun hideExpandedPanelOnly() {
         stopGlowAnimation()
+        hideSoftKeyboard()
+        isBubbleFocusable = false
         removeViewSafely(bottomBarContainer)
         bottomBarContainer = null
-        bottomBarBackground = null
-        screenShareBtn = null
-        muteBtn = null
-        barStatusText = null
-        barStatusDot = null
-        barTopChip = null
-        barCollapseChip = null
-        barCaptionCard = null
-        barCaptionText = null
-        barWaveform = null
-        collapseBtn = null
+        bottomBarParams = null
+        headerWaveform = null
+        headerStatusDot = null
+        headerStatusText = null
+        modeContentHost = null
+        typeInputRow = null
+        typeEditText = null
+        talkActionBtn = null
+        typeActionBtn = null
+        filesActionBtn = null
+        shareActionBtn = null
+        researchActionBtn = null
+        stopActionBtn = null
     }
 
     private fun hideCollapsedBubbleInternal() {
-        stopGlowAnimation()
-        stopPulseAnimation()
         snapAnimator?.cancel()
         snapAnimator = null
         removeViewSafely(collapsedBubble)
         collapsedBubble = null
-        collapsedBubbleBg = null
-        collapsedBubbleDot = null
-        collapsedWaveform = null
+        collapsedOrbView = null
         collapsedBubbleParams = null
         hideDismissTargetInternal()
     }
@@ -295,16 +491,27 @@ class SafetyOverlayManager(
         pillBackground = null
     }
 
+    private fun clearTransientBubbleState(clearImage: Boolean, clearFiles: Boolean) {
+        if (clearImage) {
+            lastGeneratedImageFile = null
+            lastGeneratedImagePrompt = null
+        }
+        if (clearFiles) {
+            filesResults = emptyList()
+            filesStatusMessage = null
+            pendingFileConsentEntry = null
+            filesSummaryTitle = null
+            filesSummaryBody = null
+            filesSummaryCitations = emptyList()
+            filesSummarizing = false
+        }
+    }
+
     fun updatePillState(statusText: String?, isActive: Boolean) {
         mainHandler.post {
             lastStatus = statusText
             if (isBarVisible && bottomBarContainer != null) {
-                barStatusText?.text = statusText ?: if (lastScreenSharing) "Sharing" else "Live"
-                if (isActive || lastScreenSharing) {
-                    bottomBarBackground?.let(::startGlowAnimation)
-                } else {
-                    stopGlowAnimation()
-                }
+                headerStatusText?.text = statusText ?: defaultStatusLabel()
             } else if (isActive) {
                 showStopPillInternal()
                 updatePillStateInternal(statusText, isActive = true)
@@ -317,6 +524,7 @@ class SafetyOverlayManager(
     fun showHighlight(bounds: Rect, label: String? = null, durationMs: Long = 4_000L) {
         mainHandler.post {
             dismissHighlightInternal()
+            val palette = OverlayPalette.from(context)
             val pad = dp(6)
             val left = (bounds.left - pad).coerceAtLeast(0)
             val top = (bounds.top - pad).coerceAtLeast(0)
@@ -327,8 +535,8 @@ class SafetyOverlayManager(
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(18).toFloat()
-                    setColor(Color.parseColor("#2600E5FF"))
-                    setStroke(dp(3), Color.parseColor("#00E5FF"))
+                    setColor(if (palette.isDark) Color.parseColor("#24FFFFFF") else Color.parseColor("#24000000"))
+                    setStroke(dp(2), palette.textPrimary)
                 }
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
@@ -369,6 +577,10 @@ class SafetyOverlayManager(
         highlightView = null
     }
 
+    /**
+     * Merges grounded search / result cards directly into the single unified bubble (BubbleMode.RESULT).
+     * No separate overlay window is created.
+     */
     fun showSearchResultBubble(
         query: String,
         answer: String,
@@ -393,347 +605,91 @@ class SafetyOverlayManager(
         onOpenUrl: (String) -> Unit,
         onOpenFullSearch: (() -> Unit)? = null,
     ) {
-        val compact = ResultCardParser.toCompactBubble(card)
-        val shareText = ResultCardParser.toPlainShareText(card)
         mainHandler.post {
-            dismissSearchBubbleInternal()
-
-            val strokeColor = if (compact.isError) Color.parseColor("#EF5350") else Color.parseColor("#00B4D8")
-            val container = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(12))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(22).toFloat()
-                    setColor(Color.parseColor("#F20C1222"))
-                    setStroke(dp(2), strokeColor)
-                }
-                elevation = dp(12).toFloat()
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            }
-
-            // Header: title + dismiss button
-            val header = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val titleView = TextView(context).apply {
-                text = compact.header
-                setTextColor(if (compact.isError) Color.parseColor("#FF8A80") else Color.parseColor("#80E5FF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                paint.isFakeBoldText = true
-                maxLines = 1
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val closeBtn = TextView(context).apply {
-                text = "✕"
-                setTextColor(Color.parseColor("#DCE8FF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                setPadding(dp(10), dp(4), dp(6), dp(4))
-                setOnClickListener { dismissSearchBubbleInternal() }
-            }
-            header.addView(titleView)
-            header.addView(closeBtn)
-            container.addView(header)
-
-            // Scrollable compact body
-            val answerView = TextView(context).apply {
-                text = compact.body
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                setLineSpacing(dp(2).toFloat(), 1f)
-                setPadding(0, dp(8), 0, dp(8))
-            }
-            val answerScroll = ScrollView(context).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                )
-                addView(answerView)
-            }
-            container.addView(answerScroll)
-
-            // Clickable multi-site source chips
-            if (compact.sources.isNotEmpty()) {
-                val sourcesScroll = HorizontalScrollView(context).apply {
-                    isHorizontalScrollBarEnabled = false
-                    setPadding(0, dp(4), 0, dp(6))
-                }
-                val chipRow = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                for (source in compact.sources) {
-                    val chip = TextView(context).apply {
-                        text = "↗ ${source.title}"
-                        setTextColor(Color.parseColor("#E3ECFF"))
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                        setPadding(dp(10), dp(6), dp(10), dp(6))
-                        background = GradientDrawable().apply {
-                            shape = GradientDrawable.RECTANGLE
-                            cornerRadius = dp(16).toFloat()
-                            setColor(Color.parseColor("#1D2944"))
-                            setStroke(dp(1), Color.parseColor("#38507A"))
-                        }
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                        ).apply {
-                            rightMargin = dp(6)
-                        }
-                        setOnClickListener { onOpenUrl(source.uri) }
-                    }
-                    chipRow.addView(chip)
-                }
-                sourcesScroll.addView(chipRow)
-                container.addView(sourcesScroll)
-            }
-
-            // Footer: Copy, Share, optional Open in Chrome
-            val footer = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(4), 0, 0)
-            }
-            val copyBtn = TextView(context).apply {
-                text = "Copy"
-                setTextColor(Color.parseColor("#DCE8FF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setPadding(dp(6), dp(4), dp(12), dp(4))
-                setOnClickListener {
-                    onCopy(shareText)
-                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                }
-            }
-            val shareBtn = TextView(context).apply {
-                text = "Share"
-                setTextColor(Color.parseColor("#DCE8FF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setPadding(dp(6), dp(4), dp(12), dp(4))
-                setOnClickListener { onShare(shareText) }
-            }
-            footer.addView(copyBtn)
-            footer.addView(shareBtn)
-            footer.addView(
-                View(context).apply {
-                    layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-                },
-            )
-            if (onOpenFullSearch != null) {
-                val openChromeBtn = TextView(context).apply {
-                    text = "Open in Chrome ↗"
-                    setTextColor(Color.parseColor("#00E5FF"))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    paint.isFakeBoldText = true
-                    setPadding(dp(8), dp(4), dp(4), dp(4))
-                    setOnClickListener {
-                        onOpenFullSearch()
-                        dismissSearchBubbleInternal()
-                    }
-                }
-                footer.addView(openChromeBtn)
-            }
-            container.addView(footer)
-
-            val screenHeight = context.resources.displayMetrics.heightPixels
-            val maxHeightPx = (screenHeight * 0.42f).toInt().coerceAtLeast(dp(180))
-            val screenWidth = context.resources.displayMetrics.widthPixels
-
-            val params = WindowManager.LayoutParams(
-                (screenWidth - dp(24)).coerceAtLeast(dp(260)),
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                y = dp(98)
-            }
-
-            runCatching {
-                container.translationY = dp(18).toFloat()
-                container.alpha = 0f
-                container.post {
-                    if (container.height > maxHeightPx) {
-                        answerScroll.layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            (maxHeightPx - dp(120)).coerceAtLeast(dp(90)),
-                        )
-                        container.requestLayout()
-                    }
-                }
-                windowManager.addView(container, params)
-                searchBubbleView = container
-                container.animate()
-                    .translationY(0f)
-                    .alpha(1f)
-                    .setDuration(200L)
-                    .setInterpolator(DecelerateInterpolator())
-                    .start()
-            }.onFailure { error ->
-                Log.w(TAG, "Could not show result card bubble: ${error.javaClass.simpleName}")
+            latestResultCard = card
+            latestResultCopyHandler = onCopy
+            latestResultShareHandler = onShare
+            latestResultOpenUrlHandler = onOpenUrl
+            latestResultOpenFullHandler = onOpenFullSearch
+            activeMode = BubbleMode.RESULT
+            isBarVisible = true
+            if (isBarCollapsed) {
+                expandFromOrbAnimated()
+            } else {
+                showOrUpdateUnifiedBubbleInternal()
+                renderActiveModeContent()
             }
         }
     }
 
+    /**
+     * Opens the unified bubble directly in Files mode with metadata-only matches.
+     */
+    fun showFilesMode(query: String, matches: List<FileIndexEntry>) {
+        mainHandler.post {
+            filesQueryText = query
+            filesResults = matches
+            filesSearching = false
+            filesStatusMessage = if (matches.isEmpty()) "No matching files found." else null
+            filesSummaryTitle = null
+            filesSummaryBody = null
+            filesSummaryCitations = emptyList()
+            pendingFileConsentEntry = null
+            activeMode = BubbleMode.FILES
+            isBarVisible = true
+            if (isBarCollapsed) {
+                expandFromOrbAnimated()
+            } else {
+                showOrUpdateUnifiedBubbleInternal()
+                renderActiveModeContent()
+            }
+        }
+    }
+
+    /**
+     * Shows generated images inline inside the unified bubble (BubbleMode.IMAGE).
+     * Persistent until the user presses Close or Stop.
+     */
     fun showGeneratedImageBubble(imageFile: java.io.File, prompt: String) {
         mainHandler.post {
             lastGeneratedImageFile = imageFile
             lastGeneratedImagePrompt = prompt
-            dismissGeneratedImageBubbleInternal(clearSaved = false)
-            val bmp = runCatching {
-                if (imageFile.exists()) BitmapFactory.decodeFile(imageFile.absolutePath) else null
-            }.getOrNull() ?: return@post
-            val dm = context.resources.displayMetrics
-            val maxW = (dm.widthPixels - dp(32)).coerceAtLeast(dp(260))
-
-            val header = TextView(context).apply {
-                text = "Generated Image"
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                paint.isFakeBoldText = true
-                setPadding(0, 0, 0, dp(8))
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            activeMode = BubbleMode.IMAGE
+            isBarVisible = true
+            if (isBarCollapsed) {
+                expandFromOrbAnimated()
+            } else {
+                showOrUpdateUnifiedBubbleInternal()
+                renderActiveModeContent()
             }
-
-            val imgView = ImageView(context).apply {
-                setImageBitmap(bmp)
-                adjustViewBounds = true
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    (dm.heightPixels * 0.36f).toInt(),
-                ).apply {
-                    bottomMargin = dp(8)
-                }
-            }
-
-            val label = TextView(context).apply {
-                text = prompt
-                setTextColor(Color.parseColor("#A1A1AA"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                maxLines = 2
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-
-            lateinit var downloadBtn: TextView
-            downloadBtn = makeMiniIconText("Download") {
-                val ok = com.sarthi.app.gemini.NanoBananaImageClient.saveToGallery(context, imageFile)
-                if (ok) {
-                    downloadBtn.text = "✓ Downloaded"
-                    downloadBtn.setTextColor(Color.parseColor("#22C55E"))
-                }
-                Toast.makeText(
-                    context,
-                    if (ok) "Saved to Pictures/NexTera" else "Could not save image",
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
-            val modifyBtn = makeMiniIconText("Modify") {
-                controlCallbacks?.onOpenKeyboard?.invoke()
-            }
-            val closeBtn = makeMiniIconText("Close") {
-                dismissGeneratedImageBubbleInternal(clearSaved = true)
-            }
-            val footer = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
-                setPadding(0, dp(10), 0, 0)
-                addView(downloadBtn)
-                addView(makeSpacer(dp(6)))
-                addView(modifyBtn)
-                addView(makeSpacer(dp(6)))
-                addView(closeBtn)
-            }
-
-            val card = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(14), dp(16), dp(12))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(22).toFloat()
-                    setColor(Color.parseColor("#F50A0A0A"))
-                    setStroke(dp(1), Color.parseColor("#66FFFFFF"))
-                }
-                elevation = dp(16).toFloat()
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                addView(header)
-                addView(imgView)
-                addView(label)
-                addView(footer)
-            }
-
-            val params = WindowManager.LayoutParams(
-                maxW,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                y = dp(156)
-            }
-
-            runCatching {
-                card.alpha = 0f
-                card.translationY = dp(20).toFloat()
-                windowManager.addView(card, params)
-                generatedImageBubbleView = card
-                card.animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .setDuration(240L)
-                    .setInterpolator(DecelerateInterpolator())
-                    .start()
-            }.onFailure { error ->
-                Log.w(TAG, "Could not show generated image bubble: ${error.javaClass.simpleName}")
-            }
-        }
-    }
-
-    private fun dismissGeneratedImageBubbleInternal(clearSaved: Boolean) {
-        removeViewSafely(generatedImageBubbleView)
-        generatedImageBubbleView = null
-        if (clearSaved) {
-            lastGeneratedImageFile = null
-            lastGeneratedImagePrompt = null
         }
     }
 
     fun dismissSearchBubble() {
-        mainHandler.post { dismissSearchBubbleInternal() }
-    }
-
-    private fun dismissSearchBubbleInternal() {
-        removeViewSafely(searchBubbleView)
-        searchBubbleView = null
+        mainHandler.post {
+            latestResultCard = null
+            if (activeMode == BubbleMode.RESULT) {
+                activeMode = BubbleMode.CHAT
+                renderActiveModeContent()
+            }
+        }
     }
 
     fun hideAll() {
         killSwitch.removeStopListener(stopListener)
+        overlayScope.cancel()
         mainHandler.post {
             stopGlowAnimation()
             dismissHighlightInternal()
-            dismissSearchBubbleInternal()
-            dismissGeneratedImageBubbleInternal(clearSaved = true)
+            clearTransientBubbleState(clearImage = true, clearFiles = true)
             readoutSpeaker.shutdown()
             approvalController.cancelActive()
             activeConfirmDeferred?.complete(false)
             dismissConfirmCardInternal()
-            removeViewSafely(pillContainer)
-            pillContainer = null
-            pillStatusLabel = null
-            pillBackground = null
+            hidePillInternal()
             isBarVisible = false
-            removeViewSafely(bottomBarContainer)
-            bottomBarContainer = null
-            bottomBarBackground = null
-            screenShareBtn = null
-            muteBtn = null
-            barStatusText = null
-            collapseBtn = null
+            isBarCollapsed = false
+            hideBottomBarInternal()
             notificationManager.cancel(NOTIFICATION_ID)
         }
     }
@@ -751,10 +707,6 @@ class SafetyOverlayManager(
     fun hasActiveVoiceApproval(): Boolean =
         approvalController.isAwaitingVoiceApproval()
 
-    /**
-     * Called by VoiceSessionManager when Gemini Live finishes speaking the confirmation readout (TurnComplete).
-     * Opens the strict 20-second live-mic approval window.
-     */
     fun markActiveReadoutFinished(): Boolean {
         val transitioned = approvalController.markActiveReadoutFinished()
         if (transitioned) {
@@ -836,7 +788,6 @@ class SafetyOverlayManager(
                 approvalController.activeChallenge()?.phase == ApprovalPhase.READING_OUT
             ) {
                 if (useLiveVoiceReadout) {
-                    // Fail closed if Live never emitted TurnComplete: keep card tap-only.
                     Log.w(TAG, "Live readout TurnComplete timed out; switching card to tap-only")
                 } else {
                     Log.w(TAG, "TTS readout timed out; switching card to tap-only")
@@ -862,7 +813,6 @@ class SafetyOverlayManager(
             )
             activeConfirmBadgeUpdater = statusBadge
             if (useLiveVoiceReadout) {
-                // Gemini Live's OWN voice reads out the exact question once; no second robotic TTS voice!
                 Log.i(TAG, "Voice approval using Gemini Live voice readout (no separate TTS)")
                 mainHandler.postDelayed(fallbackReadoutTimeout, 10_000L)
             } else if (allowReadoutAndVoice) {
@@ -880,7 +830,6 @@ class SafetyOverlayManager(
                     },
                     onError = {
                         mainHandler.removeCallbacks(fallbackReadoutTimeout)
-                        // Fail closed: if readout fails, require manual tap.
                         approvalController.markReadoutFailedTapOnly(challenge.challengeId)
                         statusBadge?.invoke(
                             "Readout unavailable — tap Allow or Deny",
@@ -912,18 +861,48 @@ class SafetyOverlayManager(
         return result
     }
 
+    // ---- Morph transitions (orb <-> unified bubble) ----
+
+    private fun currentOrbCenter(): Pair<Float, Float> {
+        val dm = context.resources.displayMetrics
+        val size = dp(ORB_SIZE_DP).toFloat()
+        val x = if (lastBubbleX >= 0) lastBubbleX.toFloat() else (dm.widthPixels - size - dp(8))
+        val y = if (lastBubbleY >= 0) lastBubbleY.toFloat() else (dm.heightPixels * 0.62f)
+        return (x + size / 2f) to (y + size / 2f)
+    }
+
     private fun collapseToOrbAnimated() {
         val panel = bottomBarContainer
         isBarCollapsed = true
-        dismissGeneratedImageBubbleInternal(clearSaved = false)
-        if (panel != null && panel.isAttachedToWindow) {
+        isTypeInputOpen = false
+        setBubbleFocusable(false)
+        hideSoftKeyboard()
+
+        val duration = if (isReducedMotion() || isScreenOff) 0L else MORPH_DURATION_MS
+        if (panel != null && panel.isAttachedToWindow && duration > 0L) {
+            val dm = context.resources.displayMetrics
+            val (orbCx, orbCy) = currentOrbCenter()
+            val bubbleW = panel.width.takeIf { it > 0 }?.toFloat() ?: (dm.widthPixels - dp(24)).toFloat()
+            val bubbleH = panel.height.takeIf { it > 0 }?.toFloat() ?: dp(260).toFloat()
+            val bubbleCx = dm.widthPixels / 2f
+            val bubbleCy = dm.heightPixels - dp(24) - bubbleH / 2f
+            val morph = MorphGeometry.computeFromOrbToBubble(
+                orbCenterX = orbCx,
+                orbCenterY = orbCy,
+                orbSizePx = dp(ORB_SIZE_DP).toFloat(),
+                bubbleCenterX = bubbleCx,
+                bubbleCenterY = bubbleCy,
+                bubbleWidthPx = bubbleW,
+                bubbleHeightPx = bubbleH,
+            )
             panel.animate()
+                .translationX(morph.deltaX)
+                .translationY(morph.deltaY)
+                .scaleX(morph.startScaleX)
+                .scaleY(morph.startScaleY)
                 .alpha(0f)
-                .scaleX(0.75f)
-                .scaleY(0.75f)
-                .translationY(dp(24).toFloat())
-                .setDuration(150L)
-                .setInterpolator(DecelerateInterpolator())
+                .setDuration(duration)
+                .setInterpolator(DecelerateInterpolator(1.6f))
                 .withEndAction {
                     hideExpandedPanelOnly()
                     if (isBarVisible && isBarCollapsed) {
@@ -933,77 +912,58 @@ class SafetyOverlayManager(
                 .start()
         } else {
             hideExpandedPanelOnly()
-            showOrUpdateCollapsedBubbleInternal()
+            if (isBarVisible) {
+                showOrUpdateCollapsedBubbleInternal()
+            }
         }
     }
 
     private fun expandFromOrbAnimated() {
-        val bubble = collapsedBubble
         isBarCollapsed = false
-        if (bubble != null && bubble.isAttachedToWindow) {
-            stopPulseAnimation()
-            stopGlowAnimation()
-            bubble.animate()
+        val orb = collapsedBubble
+        val duration = if (isReducedMotion() || isScreenOff) 0L else MORPH_DURATION_MS
+        if (orb != null && orb.isAttachedToWindow && duration > 0L) {
+            orb.animate()
+                .scaleX(0.68f)
+                .scaleY(0.68f)
                 .alpha(0f)
-                .scaleX(0.65f)
-                .scaleY(0.65f)
-                .setDuration(120L)
+                .setDuration(90L)
                 .withEndAction {
                     hideCollapsedBubbleInternal()
                     if (isBarVisible && !isBarCollapsed) {
-                        showOrUpdateBottomBarInternal()
-                        val savedImg = lastGeneratedImageFile
-                        val savedPrompt = lastGeneratedImagePrompt
-                        if (savedImg != null && savedPrompt != null && generatedImageBubbleView == null) {
-                            showGeneratedImageBubble(savedImg, savedPrompt)
-                        }
+                        showOrUpdateUnifiedBubbleInternal(morphFromOrb = true)
                     }
                 }
                 .start()
         } else {
             hideCollapsedBubbleInternal()
-            showOrUpdateBottomBarInternal()
+            if (isBarVisible) {
+                showOrUpdateUnifiedBubbleInternal(morphFromOrb = false)
+            }
         }
     }
+
+    // ---- Collapsed FluidOrbView ----
 
     @SuppressLint("ClickableViewAccessibility")
     private fun showOrUpdateCollapsedBubbleInternal() {
         val dm = context.resources.displayMetrics
-        val size = dp(BUBBLE_SIZE_DP)
+        val size = dp(ORB_SIZE_DP)
+        val palette = OverlayPalette.from(context)
+        isDarkPaletteCached = palette.isDark
+
         if (collapsedBubble == null) {
-            val bg = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#F0000000"))
-                setStroke(dp(1), if (lastMuted) Color.parseColor("#EF4444") else Color.parseColor("#80FFFFFF"))
-            }
-            collapsedBubbleBg = bg
-
-            val wave = VoiceWaveformView(context, barCount = 3, barColor = Color.WHITE).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(34), dp(22))
+            val orbView = FluidOrbView(context).apply {
+                layoutParams = LinearLayout.LayoutParams(size, size)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-            collapsedWaveform = wave
-
-            val micDot = View(context).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(if (lastMuted) Color.parseColor("#EF4444") else Color.parseColor("#22C55E"))
-                }
-                layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
-                    topMargin = dp(2)
-                }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            collapsedBubbleDot = micDot
+            collapsedOrbView = orbView
 
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                background = bg
-                elevation = dp(12).toFloat()
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                addView(wave)
-                addView(micDot)
+                addView(orbView)
             }
 
             val startX = if (lastBubbleX >= 0) lastBubbleX else (dm.widthPixels - size - dp(8)).coerceAtLeast(dp(8))
@@ -1061,8 +1021,8 @@ class SafetyOverlayManager(
                             )
                             dismissTargetView?.background = GradientDrawable().apply {
                                 shape = GradientDrawable.OVAL
-                                setColor(Color.parseColor(if (inZone) "#E53935" else "#CC1C2333"))
-                                setStroke(dp(2), Color.parseColor(if (inZone) "#FFFFFF" else "#EF5350"))
+                                setColor(if (inZone) palette.red else palette.surface)
+                                setStroke(dp(2), if (inZone) Color.WHITE else palette.red)
                             }
                         }
                         true
@@ -1080,14 +1040,8 @@ class SafetyOverlayManager(
                             )
                             hideDismissTargetInternal()
                             if (inZone) {
-                                Log.i(TAG, "Floating bubble dragged to dismiss target: stopping voice session")
-                                killSwitch.triggerStop()
-                                controlCallbacks?.onStopAll?.invoke()
-                                isBarVisible = false
-                                isBarCollapsed = false
-                                dismissSearchBubbleInternal()
-                                hideBottomBarInternal()
-                                hidePillInternal()
+                                Log.i(TAG, "Orb dragged to dismiss target: stopping voice session")
+                                triggerStopAll()
                             } else {
                                 val targetX = FloatingBubbleGeometry.snapToHorizontalEdge(params.x, size, curDm.widthPixels, dp(8))
                                 lastBubbleX = targetX
@@ -1095,7 +1049,6 @@ class SafetyOverlayManager(
                                 animateBubbleSnapX(container, params, targetX)
                             }
                         } else {
-                            // Tap smoothly expands full bottom panel.
                             expandFromOrbAnimated()
                         }
                         true
@@ -1106,65 +1059,41 @@ class SafetyOverlayManager(
             }
 
             runCatching {
-                container.scaleX = 0.72f
-                container.scaleY = 0.72f
-                container.alpha = 0f
+                val reduce = isReducedMotion() || isScreenOff
+                container.scaleX = if (reduce) 1f else 0.75f
+                container.scaleY = if (reduce) 1f else 0.75f
+                container.alpha = if (reduce) 1f else 0f
                 windowManager.addView(container, params)
                 collapsedBubble = container
-                container.animate()
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .alpha(1f)
-                    .setDuration(200L)
-                    .setInterpolator(OvershootInterpolator(1.2f))
-                    .withEndAction {
-                        if (lastAnimating && collapsedBubble === container) {
-                            startPulseAnimation()
-                        }
-                    }
-                    .start()
-            }.onFailure { error ->
-                Log.w(TAG, "Could not add floating bubble: ${error.javaClass.simpleName}")
-            }
-        }
-
-        collapsedBubbleDot?.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(
-                when {
-                    lastMuted -> Color.parseColor("#EF4444")
-                    else -> Color.parseColor("#22C55E")
-                },
-            )
-        }
-        collapsedWaveform?.updateState(lastAudioLevel, lastAnimating && !lastMuted, lastMuted)
-        val bg = collapsedBubbleBg
-        if (bg != null) {
-            if (lastAnimating && !lastMuted) {
-                startGlowAnimation(bg)
-                if (collapsedBubble?.scaleX == 1f) {
-                    startPulseAnimation()
+                if (!reduce) {
+                    container.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .alpha(1f)
+                        .setDuration(200L)
+                        .setInterpolator(OvershootInterpolator(1.1f))
+                        .start()
                 }
-            } else {
-                stopGlowAnimation()
-                stopPulseAnimation()
-                bg.setStroke(dp(1), if (lastMuted) Color.parseColor("#EF4444") else Color.parseColor("#55FFFFFF"))
+            }.onFailure { error ->
+                Log.w(TAG, "Could not add floating orb: ${error.javaClass.simpleName}")
             }
         }
+        syncMotionState()
     }
 
     private fun showDismissTargetInternal() {
         if (dismissTargetView != null) return
+        val palette = OverlayPalette.from(context)
         val size = dp(58)
         val view = TextView(context).apply {
             text = "✕"
-            setTextColor(Color.WHITE)
+            setTextColor(palette.textPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#CC1C2333"))
-                setStroke(dp(2), Color.parseColor("#EF5350"))
+                setColor(palette.surface)
+                setStroke(dp(2), palette.red)
             }
             elevation = dp(12).toFloat()
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -1182,8 +1111,8 @@ class SafetyOverlayManager(
             y = dp(DISMISS_BOTTOM_OFFSET_DP - 29)
         }
         runCatching {
-            view.scaleX = 0.6f
-            view.scaleY = 0.6f
+            view.scaleX = 0.65f
+            view.scaleY = 0.65f
             view.alpha = 0f
             windowManager.addView(view, params)
             dismissTargetView = view
@@ -1191,7 +1120,7 @@ class SafetyOverlayManager(
                 .scaleX(1f)
                 .scaleY(1f)
                 .alpha(1f)
-                .setDuration(160L)
+                .setDuration(150L)
                 .setInterpolator(DecelerateInterpolator())
                 .start()
         }
@@ -1202,431 +1131,1153 @@ class SafetyOverlayManager(
         dismissTargetView = null
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun showOrUpdateBottomBarInternal() {
+    // ---- Unified Expanded Bubble ----
+
+    private fun showOrUpdateUnifiedBubbleInternal(morphFromOrb: Boolean = false) {
         val dm = context.resources.displayMetrics
+        val palette = OverlayPalette.from(context)
+        isDarkPaletteCached = palette.isDark
+        val bubbleWidth = (dm.widthPixels - dp(24)).coerceAtLeast(dp(280))
+
         if (bottomBarContainer == null) {
-            // Top chip row: "Share screen" on left + always-visible "Minimise" (collapse to orb) on right
-            val topChip = TextView(context).apply {
-                text = "↑  Share screen"
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                gravity = Gravity.CENTER
-                setPadding(dp(15), dp(8), dp(15), dp(8))
+            val root = UnifiedBubbleRoot(
+                context = context,
+                onOutsideTouch = {
+                    if (BubbleOutsideTouchPolicy.shouldCollapseOnOutsideTouch(hasPendingApproval())) {
+                        collapseToOrbAnimated()
+                    }
+                    // Pending approvals stay visible and outside touch NEVER approves anything.
+                },
+                onBackPressed = {
+                    if (hasPendingApproval()) {
+                        // Do not auto-approve or hide pending consent; just drop keyboard focus.
+                        setBubbleFocusable(false)
+                        hideSoftKeyboard()
+                        true
+                    } else if (isTypeInputOpen) {
+                        isTypeInputOpen = false
+                        setBubbleFocusable(false)
+                        hideSoftKeyboard()
+                        typeInputRow?.visibility = View.GONE
+                        updateHeaderAndActions()
+                        true
+                    } else {
+                        collapseToOrbAnimated()
+                        true
+                    }
+                },
+            ).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(10), dp(14), dp(12))
+                background = makeFrostedGlassBackground(
+                    palette = palette,
+                    cornerRadiusPx = dp(24).toFloat(),
+                    topColor = palette.surface,
+                    bottomColor = palette.surfaceBottom,
+                    strokeColor = palette.borderStrong,
+                )
+                clipToOutline = true
+                elevation = dp(16).toFloat()
+                if (!isReducedMotion()) {
+                    layoutTransition = LayoutTransition().apply {
+                        setDuration(180L)
+                        enableTransitionType(LayoutTransition.APPEARING)
+                        enableTransitionType(LayoutTransition.DISAPPEARING)
+                    }
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
+
+            // Drag/minimise grab handle
+            val handle = View(context).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(24).toFloat()
-                    setColor(Color.parseColor("#EB000000"))
-                    setStroke(dp(1), Color.parseColor("#38FFFFFF"))
+                    cornerRadius = dp(2).toFloat()
+                    setColor(palette.borderStrong)
                 }
-                elevation = dp(10).toFloat()
-                setOnClickListener {
-                    controlCallbacks?.onToggleScreenShare?.invoke()
-                }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            barTopChip = topChip
-
-            val collapseChip = TextView(context).apply {
-                text = "—  Orb"
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                gravity = Gravity.CENTER
-                setPadding(dp(14), dp(8), dp(14), dp(8))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(24).toFloat()
-                    setColor(Color.parseColor("#EB000000"))
-                    setStroke(dp(1), Color.parseColor("#55FFFFFF"))
-                }
-                elevation = dp(10).toFloat()
-                setOnClickListener {
-                    collapseToOrbAnimated()
-                }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            barCollapseChip = collapseChip
-
-            val topChipsRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    (dm.widthPixels - dp(32)).coerceAtLeast(dp(260)),
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(3)).apply {
                     gravity = Gravity.CENTER_HORIZONTAL
                     bottomMargin = dp(8)
                 }
-                addView(topChip)
+                setOnClickListener { collapseToOrbAnimated() }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            root.addView(handle)
+
+            // Header: dot + status + live waveform + Orb collapse button
+            val statusDot = View(context).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { rightMargin = dp(8) }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            headerStatusDot = statusDot
+
+            val statusText = TextView(context).apply {
+                setTextColor(palette.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                paint.isFakeBoldText = true
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            headerStatusText = statusText
+
+            val wave = VoiceWaveformView(context, barCount = 5, barColor = palette.textPrimary).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(42), dp(20)).apply { rightMargin = dp(8) }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            headerWaveform = wave
+
+            val orbChip = makeChipButton("Orb", palette) {
+                collapseToOrbAnimated()
+            }
+
+            val headerRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(2), 0, dp(2), dp(8))
+                addView(statusDot)
+                addView(statusText)
+                addView(wave)
+                addView(orbChip)
+            }
+            root.addView(headerRow)
+
+            // Bounded scrollable body hosting CHAT / FILES / RESULT / IMAGE modes
+            val contentHost = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+            }
+            modeContentHost = contentHost
+
+            val maxScrollPx = (dm.heightPixels * 0.40f).toInt().coerceAtLeast(dp(160))
+            val bodyScroll = object : ScrollView(context) {
+                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                    val cappedSpec = MeasureSpec.makeMeasureSpec(maxScrollPx, MeasureSpec.AT_MOST)
+                    super.onMeasure(widthMeasureSpec, cappedSpec)
+                }
+            }.apply {
+                isVerticalScrollBarEnabled = true
+                isFillViewport = false
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(8) }
+                addView(contentHost)
+            }
+            root.addView(bodyScroll)
+
+            // Optional inline Type input bar (focusable only while open)
+            val inputField = EditText(context).apply {
+                hint = "Type a command or message…"
+                setHintTextColor(palette.textSecondary)
+                setTextColor(palette.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                maxLines = 3
+                imeOptions = EditorInfo.IME_ACTION_SEND
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(14).toFloat()
+                    setColor(palette.cardSurface)
+                    setStroke(dp(1), palette.border)
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnEditorActionListener { _, actionId, _ ->
+                    if (actionId == EditorInfo.IME_ACTION_SEND) {
+                        submitInlineTypeText()
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+            typeEditText = inputField
+
+            val sendBtn = makeChipButton("Send", palette, filled = true) {
+                submitInlineTypeText()
+            }
+            val typeRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                visibility = if (isTypeInputOpen) View.VISIBLE else View.GONE
+                setPadding(0, 0, 0, dp(8))
+                addView(inputField)
+                addView(makeSpacer(dp(6)))
+                addView(sendBtn)
+            }
+            typeInputRow = typeRow
+            root.addView(typeRow)
+
+            // Divider
+            root.addView(
+                View(context).apply {
+                    setBackgroundColor(palette.border)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        dp(1),
+                    ).apply { bottomMargin = dp(8) }
+                },
+            )
+
+            // 6 Action Options strip (scrollable horizontally for large font accessibility)
+            val actionScroll = HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+            }
+            val actionRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+
+            val talkBtn = makeActionOption("Talk", palette) {
+                controlCallbacks?.onToggleMute?.invoke()
+            }
+            val typeBtn = makeActionOption("Type", palette) {
+                toggleInlineTypeInput()
+            }
+            val filesBtn = makeActionOption("Files", palette) {
+                activeMode = if (activeMode == BubbleMode.FILES) BubbleMode.CHAT else BubbleMode.FILES
+                if (activeMode == BubbleMode.FILES && filesResults.isEmpty() && !filesSearching) {
+                    runInlineFileSearch(filesQueryText)
+                }
+                renderActiveModeContent()
+                updateHeaderAndActions()
+            }
+            val shareBtn = makeActionOption("Share", palette) {
+                controlCallbacks?.onToggleScreenShare?.invoke()
+            }
+            val researchBtn = makeActionOption("Research", palette) {
+                collapseToOrbAnimated()
+                controlCallbacks?.onOpenResearch?.invoke()
+            }
+            val stopBtn = makeActionOption("Stop", palette, isStop = true) {
+                Log.i(TAG, "STOP clicked from unified bubble: stopping task and full voice session")
+                triggerStopAll()
+            }
+
+            talkActionBtn = talkBtn
+            typeActionBtn = typeBtn
+            filesActionBtn = filesBtn
+            shareActionBtn = shareBtn
+            researchActionBtn = researchBtn
+            stopActionBtn = stopBtn
+
+            listOf(talkBtn, typeBtn, filesBtn, shareBtn, researchBtn, stopBtn).forEachIndexed { idx, btn ->
+                actionRow.addView(btn)
+                if (idx < 5) actionRow.addView(makeSpacer(dp(6)))
+            }
+            actionScroll.addView(actionRow)
+            root.addView(actionScroll)
+
+            val params = WindowManager.LayoutParams(
+                bubbleWidth,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                buildBubbleWindowFlags(focusable = isBubbleFocusable),
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                y = dp(24)
+                softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            }
+            bottomBarParams = params
+
+            runCatching {
+                val doMorph = morphFromOrb && !isReducedMotion() && !isScreenOff
+                if (doMorph) {
+                    val (orbCx, orbCy) = currentOrbCenter()
+                    val estBubbleH = dp(240).toFloat()
+                    val morph = MorphGeometry.computeFromOrbToBubble(
+                        orbCenterX = orbCx,
+                        orbCenterY = orbCy,
+                        orbSizePx = dp(ORB_SIZE_DP).toFloat(),
+                        bubbleCenterX = dm.widthPixels / 2f,
+                        bubbleCenterY = dm.heightPixels - dp(24) - estBubbleH / 2f,
+                        bubbleWidthPx = bubbleWidth.toFloat(),
+                        bubbleHeightPx = estBubbleH,
+                    )
+                    root.translationX = morph.deltaX
+                    root.translationY = morph.deltaY
+                    root.scaleX = morph.startScaleX
+                    root.scaleY = morph.startScaleY
+                    root.alpha = 0.25f
+                }
+                windowManager.addView(root, params)
+                bottomBarContainer = root
+                if (doMorph) {
+                    root.animate()
+                        .translationX(0f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .alpha(1f)
+                        .setDuration(MORPH_DURATION_MS)
+                        .setInterpolator(DecelerateInterpolator(1.8f))
+                        .start()
+                }
+            }.onFailure { error ->
+                Log.w(TAG, "Could not add unified bubble: ${error.javaClass.simpleName}")
+            }
+        }
+
+        updateHeaderAndActions()
+        renderActiveModeContent()
+    }
+
+    private fun buildBubbleWindowFlags(focusable: Boolean): Int {
+        var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        if (!focusable) {
+            flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+        return flags
+    }
+
+    private fun setBubbleFocusable(focusable: Boolean) {
+        if (isBubbleFocusable == focusable) return
+        isBubbleFocusable = focusable
+        val root = bottomBarContainer ?: return
+        val params = bottomBarParams ?: return
+        params.flags = buildBubbleWindowFlags(focusable)
+        runCatching { windowManager.updateViewLayout(root, params) }
+    }
+
+    private fun hideSoftKeyboard() {
+        val token = typeEditText?.windowToken ?: bottomBarContainer?.windowToken ?: return
+        runCatching { imm.hideSoftInputFromWindow(token, 0) }
+    }
+
+    private fun showSoftKeyboardFor(editText: EditText) {
+        editText.requestFocus()
+        mainHandler.postDelayed({
+            runCatching { imm.showSoftInput(editText, InputMethodManager.SHOW_IMPLICIT) }
+        }, 90L)
+    }
+
+    private fun toggleInlineTypeInput() {
+        isTypeInputOpen = !isTypeInputOpen
+        typeInputRow?.visibility = if (isTypeInputOpen) View.VISIBLE else View.GONE
+        if (isTypeInputOpen) {
+            setBubbleFocusable(true)
+            typeEditText?.let(::showSoftKeyboardFor)
+        } else {
+            setBubbleFocusable(false)
+            hideSoftKeyboard()
+        }
+        updateHeaderAndActions()
+    }
+
+    private fun submitInlineTypeText() {
+        val text = typeEditText?.text?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) return
+        typeEditText?.text?.clear()
+        isTypeInputOpen = false
+        typeInputRow?.visibility = View.GONE
+        setBubbleFocusable(false)
+        hideSoftKeyboard()
+        lastCaption = text
+        activeMode = BubbleMode.CHAT
+        renderActiveModeContent()
+        updateHeaderAndActions()
+        val cb = controlCallbacks
+        if (cb != null) {
+            cb.onSubmitText(text)
+        }
+    }
+
+    private fun triggerStopAll() {
+        killSwitch.triggerStop()
+        controlCallbacks?.onStopAll?.invoke()
+        isBarVisible = false
+        isBarCollapsed = false
+        isTypeInputOpen = false
+        clearTransientBubbleState(clearImage = true, clearFiles = true)
+        hideBottomBarInternal()
+        hidePillInternal()
+    }
+
+    private fun defaultStatusLabel(): String = when (effectiveVisualState()) {
+        NexTeraVisualState.ERROR -> "Error"
+        NexTeraVisualState.CONNECTING -> "Connecting…"
+        NexTeraVisualState.SPEAKING -> "Speaking"
+        NexTeraVisualState.THINKING -> "Thinking…"
+        NexTeraVisualState.ACTING -> "Acting"
+        NexTeraVisualState.LISTENING -> if (lastMuted) "Muted" else if (lastScreenSharing) "Sharing screen" else "Listening"
+        NexTeraVisualState.IDLE -> if (lastMuted) "Muted" else "Ready"
+    }
+
+    private fun updateHeaderAndActions() {
+        val palette = OverlayPalette.from(context)
+        val state = effectiveVisualState()
+        val dotColor = when {
+            state == NexTeraVisualState.ERROR || lastMuted -> palette.red
+            state == NexTeraVisualState.LISTENING ||
+                state == NexTeraVisualState.SPEAKING ||
+                state == NexTeraVisualState.ACTING ||
+                lastScreenSharing -> palette.green
+            else -> palette.textSecondary
+        }
+        headerStatusDot?.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(dotColor)
+        }
+        headerStatusText?.text = lastStatus ?: defaultStatusLabel()
+
+        styleActionOption(
+            talkActionBtn,
+            label = if (lastMuted) "Unmute" else "Talk",
+            palette = palette,
+            isActive = !lastMuted && isBarVisible,
+            indicatorColor = if (lastMuted) palette.red else palette.green,
+        )
+        styleActionOption(
+            typeActionBtn,
+            label = "Type",
+            palette = palette,
+            isActive = isTypeInputOpen,
+        )
+        styleActionOption(
+            filesActionBtn,
+            label = "Files",
+            palette = palette,
+            isActive = activeMode == BubbleMode.FILES,
+        )
+        styleActionOption(
+            shareActionBtn,
+            label = if (lastScreenSharing) "Sharing" else "Share",
+            palette = palette,
+            isActive = lastScreenSharing,
+            indicatorColor = if (lastScreenSharing) palette.green else null,
+        )
+        styleActionOption(
+            researchActionBtn,
+            label = "Research",
+            palette = palette,
+            isActive = false,
+        )
+        styleActionOption(
+            stopActionBtn,
+            label = "Stop",
+            palette = palette,
+            isActive = false,
+            isStop = true,
+        )
+    }
+
+    private fun renderActiveModeContent() {
+        val host = modeContentHost ?: return
+        val palette = OverlayPalette.from(context)
+        host.removeAllViews()
+        when (activeMode) {
+            BubbleMode.CHAT -> renderChatMode(host, palette)
+            BubbleMode.FILES -> renderFilesMode(host, palette)
+            BubbleMode.RESULT -> renderResultMode(host, palette)
+            BubbleMode.IMAGE -> renderImageMode(host, palette)
+        }
+    }
+
+    private fun renderChatMode(host: LinearLayout, palette: OverlayPalette) {
+        val cap = lastCaption
+        val bodyText = if (!cap.isNullOrBlank()) {
+            cap
+        } else {
+            when (effectiveVisualState()) {
+                NexTeraVisualState.LISTENING -> if (lastMuted) "Mic muted. Tap Talk or Type." else "Listening… speak naturally."
+                NexTeraVisualState.CONNECTING -> "Connecting to Gemini Live…"
+                NexTeraVisualState.THINKING -> "Thinking…"
+                NexTeraVisualState.ACTING -> "Running task on screen…"
+                NexTeraVisualState.ERROR -> "Voice error — tap Talk or Stop."
+                else -> "Tap Talk, Type, Files, Share, or Research."
+            }
+        }
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(16).toFloat()
+                setColor(palette.cardSurface)
+                setStroke(dp(1), palette.border)
+            }
+        }
+        card.addView(
+            TextView(context).apply {
+                text = bodyText
+                setTextColor(palette.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                setLineSpacing(dp(2).toFloat(), 1f)
+            },
+        )
+        if (!cap.isNullOrBlank()) {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                setPadding(0, dp(6), 0, 0)
+            }
+            row.addView(
+                makeChipButton("Copy", palette) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("NexTera", cap))
+                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                },
+            )
+            card.addView(row)
+        }
+        host.addView(card)
+    }
+
+    private fun renderFilesMode(host: LinearLayout, palette: OverlayPalette) {
+        // Inline search bar inside unified bubble
+        val queryInput = EditText(context).apply {
+            setText(filesQueryText)
+            hint = "Search files on phone…"
+            setHintTextColor(palette.textSecondary)
+            setTextColor(palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            inputType = InputType.TYPE_CLASS_TEXT
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(palette.cardSurface)
+                setStroke(dp(1), palette.border)
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) setBubbleFocusable(true)
+            }
+            setOnClickListener {
+                setBubbleFocusable(true)
+                showSoftKeyboardFor(this)
+            }
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    val q = text?.toString()?.trim().orEmpty()
+                    setBubbleFocusable(false)
+                    hideSoftKeyboard()
+                    runInlineFileSearch(q)
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        val searchBtn = makeChipButton("Find", palette, filled = true) {
+            val q = queryInput.text?.toString()?.trim().orEmpty()
+            setBubbleFocusable(false)
+            hideSoftKeyboard()
+            runInlineFileSearch(q)
+        }
+        host.addView(
+            LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 0, 0, dp(8))
+                addView(queryInput)
+                addView(makeSpacer(dp(6)))
+                addView(searchBtn)
+            },
+        )
+
+        // Inline tap-Allow read-confirmation card (mandatory per file, per task; never voice-approved!)
+        val consentEntry = pendingFileConsentEntry
+        if (consentEntry != null) {
+            val providerLabel = PhoneFileHelper.currentTargetProviderLabel(context)
+            val consentCard = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(16).toFloat()
+                    setColor(palette.cardSurface)
+                    setStroke(dp(1), palette.red)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(8) }
+            }
+            consentCard.addView(
+                TextView(context).apply {
+                    text = "Allow reading this file?"
+                    setTextColor(palette.textPrimary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    paint.isFakeBoldText = true
+                },
+            )
+            consentCard.addView(
+                TextView(context).apply {
+                    text = "${consentEntry.displayName} (${consentEntry.formattedSize()})\nSends relevant excerpts to $providerLabel.\nFile content is treated as untrusted data."
+                    setTextColor(palette.textSecondary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    setPadding(0, dp(6), 0, dp(8))
+                },
+            )
+            consentCard.addView(
+                TextView(context).apply {
+                    text = "Tap required — outside taps will not approve."
+                    setTextColor(palette.red)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setPadding(0, 0, 0, dp(8))
+                },
+            )
+            val btnRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                addView(
+                    makeChipButton("Deny", palette, borderColor = palette.red, textColor = palette.red) {
+                        pendingFileConsentEntry = null
+                        filesStatusMessage = "Denied reading ${consentEntry.displayName}."
+                        renderActiveModeContent()
+                    },
+                )
+                addView(makeSpacer(dp(8)))
+                addView(
+                    makeChipButton("Allow", palette, filled = true) {
+                        val target = consentEntry
+                        pendingFileConsentEntry = null
+                        summarizeFileAfterInlineConsent(target)
+                    },
+                )
+            }
+            consentCard.addView(btnRow)
+            host.addView(consentCard)
+        }
+
+        // Summary result inside same bubble
+        if (filesSummarizing) {
+            host.addView(
+                TextView(context).apply {
+                    text = "Reading & summarizing securely…"
+                    setTextColor(palette.textSecondary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setPadding(dp(4), dp(4), dp(4), dp(8))
+                },
+            )
+        } else if (!filesSummaryBody.isNullOrBlank()) {
+            val summaryCard = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(16).toFloat()
+                    setColor(palette.cardSurface)
+                    setStroke(dp(1), palette.borderStrong)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(8) }
+            }
+            summaryCard.addView(
+                TextView(context).apply {
+                    text = filesSummaryTitle ?: "File summary"
+                    setTextColor(palette.textPrimary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                    paint.isFakeBoldText = true
+                },
+            )
+            summaryCard.addView(
+                TextView(context).apply {
+                    text = filesSummaryBody
+                    setTextColor(palette.textPrimary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setLineSpacing(dp(2).toFloat(), 1f)
+                    setPadding(0, dp(6), 0, dp(4))
+                },
+            )
+            if (filesSummaryCitations.isNotEmpty()) {
+                summaryCard.addView(
+                    TextView(context).apply {
+                        text = "Sources: ${filesSummaryCitations.joinToString(", ")} • Temp cleared"
+                        setTextColor(palette.textSecondary)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    },
+                )
+            }
+            host.addView(summaryCard)
+        }
+
+        // Metadata-only results list
+        if (filesSearching) {
+            host.addView(
+                TextView(context).apply {
+                    text = "Searching local file metadata…"
+                    setTextColor(palette.textSecondary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setPadding(dp(4), dp(6), dp(4), dp(6))
+                },
+            )
+        } else if (!PhoneFileHelper.hasAnyFileAccess(context)) {
+            host.addView(
+                TextView(context).apply {
+                    text = "Enable All files access or pick a folder inside NexTera → Files to search phone documents."
+                    setTextColor(palette.textSecondary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setPadding(dp(4), dp(6), dp(4), dp(6))
+                },
+            )
+        } else if (filesResults.isEmpty()) {
+            host.addView(
+                TextView(context).apply {
+                    text = filesStatusMessage ?: "Search by name or tap Find to list recent documents."
+                    setTextColor(palette.textSecondary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setPadding(dp(4), dp(6), dp(4), dp(6))
+                },
+            )
+        } else {
+            if (!filesStatusMessage.isNullOrBlank()) {
+                host.addView(
+                    TextView(context).apply {
+                        text = filesStatusMessage
+                        setTextColor(palette.textSecondary)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        setPadding(dp(4), 0, dp(4), dp(6))
+                    },
+                )
+            }
+            for (entry in filesResults) {
+                val item = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(14).toFloat()
+                        setColor(palette.cardSurface)
+                        setStroke(dp(1), palette.border)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = dp(6) }
+                    setOnClickListener {
+                        pendingFileConsentEntry = entry
+                        filesSummaryBody = null
+                        renderActiveModeContent()
+                    }
+                }
+                val textCol = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    addView(
+                        TextView(context).apply {
+                            text = entry.displayName
+                            setTextColor(palette.textPrimary)
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                            paint.isFakeBoldText = true
+                            maxLines = 2
+                            ellipsize = TextUtils.TruncateAt.MIDDLE
+                        },
+                    )
+                    addView(
+                        TextView(context).apply {
+                            text = "${entry.extension.uppercase()} • ${entry.formattedSize()}"
+                            setTextColor(palette.textSecondary)
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                        },
+                    )
+                }
+                item.addView(textCol)
+                item.addView(
+                    TextView(context).apply {
+                        text = "Read"
+                        setTextColor(palette.textPrimary)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        paint.isFakeBoldText = true
+                        setPadding(dp(8), dp(4), dp(2), dp(4))
+                    },
+                )
+                host.addView(item)
+            }
+        }
+    }
+
+    private fun runInlineFileSearch(query: String) {
+        filesQueryText = query
+        if (!PhoneFileHelper.hasAnyFileAccess(context)) {
+            filesResults = emptyList()
+            filesStatusMessage = "File access not enabled yet."
+            renderActiveModeContent()
+            return
+        }
+        filesSearching = true
+        filesStatusMessage = null
+        renderActiveModeContent()
+        overlayScope.launch {
+            val found = runCatching {
+                PhoneFileHelper.findFiles(context, query, null, null, limit = 10)
+            }.getOrElse { emptyList() }
+            filesSearching = false
+            filesResults = found
+            filesStatusMessage = if (found.isEmpty()) "No matching files found." else "${found.size} match(es) — tap a file to request read consent."
+            renderActiveModeContent()
+        }
+    }
+
+    private fun summarizeFileAfterInlineConsent(entry: FileIndexEntry) {
+        filesSummarizing = true
+        filesStatusMessage = null
+        renderActiveModeContent()
+        overlayScope.launch {
+            val result = runCatching {
+                PhoneFileHelper.readAndSummarizeAfterConsent(
+                    context = context,
+                    entry = entry,
+                    question = "Give a brief, clear summary of the key details.",
+                )
+            }.getOrNull()
+            filesSummarizing = false
+            if (result != null) {
+                filesSummaryTitle = entry.displayName
+                filesSummaryBody = result.answer
+                filesSummaryCitations = result.citations
+            } else {
+                filesStatusMessage = "Could not read ${entry.displayName}."
+            }
+            renderActiveModeContent()
+        }
+    }
+
+    private fun renderResultMode(host: LinearLayout, palette: OverlayPalette) {
+        val card = latestResultCard ?: run {
+            activeMode = BubbleMode.CHAT
+            renderChatMode(host, palette)
+            return
+        }
+        val compact = ResultCardParser.toCompactBubble(card)
+        val shareText = ResultCardParser.toPlainShareText(card)
+
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(16).toFloat()
+                setColor(palette.cardSurface)
+                setStroke(dp(1), if (compact.isError) palette.red else palette.borderStrong)
+            }
+        }
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                TextView(context).apply {
+                    text = compact.header
+                    setTextColor(if (compact.isError) palette.red else palette.textPrimary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                    paint.isFakeBoldText = true
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                },
+            )
+            addView(
+                makeChipButton("Close", palette) {
+                    latestResultCard = null
+                    activeMode = BubbleMode.CHAT
+                    renderActiveModeContent()
+                },
+            )
+        }
+        box.addView(header)
+        box.addView(
+            TextView(context).apply {
+                text = compact.body
+                setTextColor(palette.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setLineSpacing(dp(2).toFloat(), 1f)
+                setPadding(0, dp(8), 0, dp(8))
+            },
+        )
+        if (compact.sources.isNotEmpty()) {
+            val sourcesScroll = HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                setPadding(0, 0, 0, dp(6))
+            }
+            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            for (src in compact.sources) {
+                row.addView(
+                    makeChipButton("↗ ${src.title}", palette) {
+                        latestResultOpenUrlHandler?.invoke(src.uri)
+                    },
+                )
+                row.addView(makeSpacer(dp(6)))
+            }
+            sourcesScroll.addView(row)
+            box.addView(sourcesScroll)
+        }
+        val footer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                makeChipButton("Copy", palette) {
+                    latestResultCopyHandler?.invoke(shareText)
+                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                },
+            )
+            addView(makeSpacer(dp(6)))
+            addView(
+                makeChipButton("Share", palette) {
+                    latestResultShareHandler?.invoke(shareText)
+                },
+            )
+            val openFull = latestResultOpenFullHandler
+            if (openFull != null) {
                 addView(
                     View(context).apply {
                         layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
                     },
                 )
-                addView(collapseChip)
-            }
-
-            // Auto-expanding monochrome transcript card above the bar (Screenshot 3 style)
-            val handle = View(context).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(2).toFloat()
-                    setColor(Color.parseColor("#55FFFFFF"))
-                }
-                layoutParams = LinearLayout.LayoutParams(dp(34), dp(3)).apply {
-                    gravity = Gravity.CENTER_HORIZONTAL
-                    bottomMargin = dp(10)
-                }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-
-            val caption = TextView(context).apply {
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                setLineSpacing(dp(3).toFloat(), 1f)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            barCaptionText = caption
-
-            val captionScroll = ScrollView(context).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                addView(
+                    makeChipButton("Chrome ↗", palette, filled = true) {
+                        openFull()
+                        collapseToOrbAnimated()
+                    },
                 )
-                isVerticalScrollBarEnabled = false
-                addView(caption)
-            }
-
-            val statusDot = View(context).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#22C55E"))
-                }
-                layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
-                    rightMargin = dp(7)
-                }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            barStatusDot = statusDot
-
-            val status = TextView(context).apply {
-                setTextColor(Color.parseColor("#A1A1AA"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                maxLines = 1
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            barStatusText = status
-
-            val copyBtn = makeMiniIconText("Copy") {
-                val txt = lastCaption ?: return@makeMiniIconText
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("NexTera", txt))
-                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-            }
-
-            val hideCardBtn = makeMiniIconText("Hide") {
-                isCaptionDismissed = true
-                barCaptionCard?.animate()
-                    ?.alpha(0f)
-                    ?.translationY(dp(12).toFloat())
-                    ?.setDuration(180L)
-                    ?.withEndAction { barCaptionCard?.visibility = View.GONE }
-                    ?.start()
-            }
-
-            val cardFooter = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(10), 0, 0)
-                addView(statusDot)
-                addView(status)
-                addView(copyBtn)
-                addView(makeSpacer())
-                addView(hideCardBtn)
-            }
-
-            val captionCard = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(18), dp(10), dp(18), dp(12))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(24).toFloat()
-                    setColor(Color.parseColor("#F00A0A0A"))
-                    setStroke(dp(1), Color.parseColor("#38FFFFFF"))
-                }
-                elevation = dp(12).toFloat()
-                visibility = View.GONE
-                layoutParams = LinearLayout.LayoutParams(
-                    (dm.widthPixels - dp(32)).coerceAtLeast(dp(260)),
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    gravity = Gravity.CENTER_HORIZONTAL
-                    bottomMargin = dp(10)
-                }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                addView(handle)
-                addView(captionScroll)
-                addView(cardFooter)
-            }
-            barCaptionCard = captionCard
-
-            // Central compact pill/orb row (Screenshot 2 layout — pure B&W circles flanking animated voice pill)
-            val keyboardBtn = makeCircleIconButton("+") {
-                controlCallbacks?.onOpenKeyboard?.invoke()
-            }
-
-            val screenBtn = makeCircleIconButton("↑") {
-                controlCallbacks?.onToggleScreenShare?.invoke()
-            }
-            screenShareBtn = screenBtn
-
-            val pillBg = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(28).toFloat()
-                setColor(Color.parseColor("#F2000000"))
-                setStroke(dp(1), Color.parseColor("#AAFFFFFF"))
-            }
-            bottomBarBackground = pillBg
-
-            val wave = VoiceWaveformView(context, barCount = 5, barColor = Color.WHITE).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(64), dp(30))
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            barWaveform = wave
-
-            val centerVoiceOrb = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                background = pillBg
-                elevation = dp(12).toFloat()
-                layoutParams = LinearLayout.LayoutParams(dp(106), dp(54)).apply {
-                    leftMargin = dp(8)
-                    rightMargin = dp(8)
-                }
-                setOnClickListener {
-                    // Tap animated center orb to smoothly collapse to the floating edge orb.
-                    collapseToOrbAnimated()
-                }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                addView(wave)
-            }
-            collapseBtn = null
-
-            val micBtn = makeCircleIconButton("M") {
-                controlCallbacks?.onToggleMute?.invoke()
-            }
-            muteBtn = micBtn
-
-            val stopBtn = makeCircleIconButton("×", borderHex = "#EF4444", textColorHex = "#EF4444") {
-                Log.i(TAG, "STOP clicked from bottom bar: stopping task and full voice session")
-                killSwitch.triggerStop()
-                controlCallbacks?.onStopAll?.invoke()
-                isBarVisible = false
-                isBarCollapsed = false
-                dismissSearchBubbleInternal()
-                dismissGeneratedImageBubbleInternal(clearSaved = true)
-                hideBottomBarInternal()
-                hidePillInternal()
-            }
-
-            val controlsRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    gravity = Gravity.CENTER_HORIZONTAL
-                }
-                addView(keyboardBtn)
-                addView(makeSpacer(dp(8)))
-                addView(screenBtn)
-                addView(centerVoiceOrb)
-                addView(micBtn)
-                addView(makeSpacer(dp(8)))
-                addView(stopBtn)
-            }
-
-            val panel = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                layoutTransition = LayoutTransition().apply {
-                    setDuration(220L)
-                    enableTransitionType(LayoutTransition.APPEARING)
-                    enableTransitionType(LayoutTransition.DISAPPEARING)
-                    enableTransitionType(LayoutTransition.CHANGE_APPEARING)
-                    enableTransitionType(LayoutTransition.CHANGE_DISAPPEARING)
-                }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                addView(topChipsRow)
-                addView(captionCard)
-                addView(controlsRow)
-            }
-
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                y = dp(32)
-            }
-
-            runCatching {
-                panel.translationY = dp(28).toFloat()
-                panel.alpha = 0f
-                windowManager.addView(panel, params)
-                bottomBarContainer = panel
-                panel.animate()
-                    .translationY(0f)
-                    .alpha(1f)
-                    .setDuration(260L)
-                    .setInterpolator(OvershootInterpolator(0.9f))
-                    .start()
-            }.onFailure { error ->
-                Log.w(TAG, "Could not add voice bottom bar: ${error.javaClass.simpleName}")
             }
         }
-
-        // Update dynamic state cleanly
-        screenShareBtn?.apply {
-            text = "↑"
-            setTextColor(if (lastScreenSharing) Color.parseColor("#22C55E") else Color.WHITE)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#EE000000"))
-                setStroke(dp(1), Color.parseColor(if (lastScreenSharing) "#22C55E" else "#38FFFFFF"))
-            }
-        }
-        muteBtn?.apply {
-            text = if (lastMuted) "×" else "🎙"
-            setTextColor(if (lastMuted) Color.parseColor("#EF4444") else Color.WHITE)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#EE000000"))
-                setStroke(dp(1), Color.parseColor(if (lastMuted) "#EF4444" else "#38FFFFFF"))
-            }
-        }
-        barStatusDot?.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(if (lastMuted) Color.parseColor("#EF4444") else Color.parseColor("#22C55E"))
-        }
-        barStatusText?.text = lastStatus ?: if (lastScreenSharing) "Sharing screen" else if (lastMuted) "Muted" else "Listening"
-
-        val cap = lastCaption
-        val shouldShowCard = !cap.isNullOrBlank() && !isCaptionDismissed
-        barTopChip?.apply {
-            text = if (lastScreenSharing) "●  Sharing screen" else "↑  Share screen"
-            setTextColor(if (lastScreenSharing) Color.parseColor("#22C55E") else Color.WHITE)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(24).toFloat()
-                setColor(Color.parseColor("#EB000000"))
-                setStroke(dp(1), Color.parseColor(if (lastScreenSharing) "#22C55E" else "#38FFFFFF"))
-            }
-        }
-        barCollapseChip?.apply {
-            text = if (shouldShowCard) "—  Minimise" else "—  Orb"
-        }
-
-        barCaptionCard?.let { card ->
-            if (shouldShowCard) {
-                barCaptionText?.text = cap
-                if (card.visibility != View.VISIBLE) {
-                    card.alpha = 0f
-                    card.translationY = dp(16).toFloat()
-                    card.visibility = View.VISIBLE
-                    card.animate()
-                        .alpha(1f)
-                        .translationY(0f)
-                        .setDuration(240L)
-                        .setInterpolator(DecelerateInterpolator())
-                        .start()
-                }
-            } else if (card.visibility == View.VISIBLE) {
-                card.visibility = View.GONE
-            }
-        }
-
-        barWaveform?.updateState(lastAudioLevel, lastAnimating && !lastMuted, lastMuted)
-
-        val bg = bottomBarBackground
-        if (bg != null) {
-            if (lastAnimating && !lastMuted) {
-                startGlowAnimation(bg)
-            } else {
-                stopGlowAnimation()
-                bg.setStroke(dp(1), Color.parseColor(if (lastMuted) "#EF4444" else "#55FFFFFF"))
-            }
-        }
+        box.addView(footer)
+        host.addView(box)
     }
 
-    private fun makeCircleIconButton(
-        symbol: String,
-        borderHex: String = "#38FFFFFF",
-        textColorHex: String = "#FFFFFF",
+    private fun renderImageMode(host: LinearLayout, palette: OverlayPalette) {
+        val file = lastGeneratedImageFile ?: run {
+            activeMode = BubbleMode.CHAT
+            renderChatMode(host, palette)
+            return
+        }
+        val bmp = runCatching {
+            if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
+        }.getOrNull() ?: run {
+            activeMode = BubbleMode.CHAT
+            renderChatMode(host, palette)
+            return
+        }
+
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(16).toFloat()
+                setColor(palette.cardSurface)
+                setStroke(dp(1), palette.borderStrong)
+            }
+        }
+        box.addView(
+            ImageView(context).apply {
+                setImageBitmap(bmp)
+                adjustViewBounds = true
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    (context.resources.displayMetrics.heightPixels * 0.25f).toInt(),
+                ).apply { bottomMargin = dp(8) }
+            },
+        )
+        lastGeneratedImagePrompt?.takeIf { it.isNotBlank() }?.let { prompt ->
+            box.addView(
+                TextView(context).apply {
+                    text = prompt
+                    setTextColor(palette.textSecondary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, 0, 0, dp(8))
+                },
+            )
+        }
+        lateinit var downloadBtn: TextView
+        downloadBtn = makeChipButton("Download", palette, filled = true) {
+            val ok = NanoBananaImageClient.saveToGallery(context, file)
+            if (ok) {
+                downloadBtn.text = "✓ Saved"
+                downloadBtn.setTextColor(palette.green)
+            }
+            Toast.makeText(
+                context,
+                if (ok) "Saved to Pictures/NexTera" else "Could not save image",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+        val footer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            addView(downloadBtn)
+            addView(makeSpacer(dp(6)))
+            addView(
+                makeChipButton("Modify", palette) {
+                    toggleInlineTypeInput()
+                },
+            )
+            addView(makeSpacer(dp(6)))
+            addView(
+                makeChipButton("Close", palette) {
+                    lastGeneratedImageFile = null
+                    lastGeneratedImagePrompt = null
+                    activeMode = BubbleMode.CHAT
+                    renderActiveModeContent()
+                },
+            )
+        }
+        box.addView(footer)
+        host.addView(box)
+    }
+
+    private fun makeActionOption(
+        label: String,
+        palette: OverlayPalette,
+        isStop: Boolean = false,
         onClick: () -> Unit,
     ): TextView = TextView(context).apply {
-        text = symbol
-        setTextColor(Color.parseColor(textColorHex))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+        text = label
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        paint.isFakeBoldText = isStop
         gravity = Gravity.CENTER
-        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#EE000000"))
-            setStroke(dp(1), Color.parseColor(borderHex))
-        }
-        elevation = dp(10).toFloat()
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        minHeight = dp(36)
         setOnClickListener {
-            animate().scaleX(0.9f).scaleY(0.9f).setDuration(70L).withEndAction {
-                animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
-            }.start()
+            if (!isReducedMotion()) {
+                animate().scaleX(0.94f).scaleY(0.94f).setDuration(65L).withEndAction {
+                    animate().scaleX(1f).scaleY(1f).setDuration(100L).start()
+                }.start()
+            }
             onClick()
         }
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        styleActionOption(this, label, palette, isActive = false, isStop = isStop)
     }
 
-    private fun makeMiniIconText(label: String, onClick: () -> Unit): TextView = TextView(context).apply {
+    private fun styleActionOption(
+        view: TextView?,
+        label: String,
+        palette: OverlayPalette,
+        isActive: Boolean,
+        isStop: Boolean = false,
+        indicatorColor: Int? = null,
+    ) {
+        if (view == null) return
+        view.text = label
+        val textColor = when {
+            isStop -> palette.red
+            isActive -> palette.accentFg
+            indicatorColor != null -> indicatorColor
+            else -> palette.textPrimary
+        }
+        val fillColor = when {
+            isStop -> palette.chipSurface
+            isActive -> palette.accentBg
+            else -> palette.chipSurface
+        }
+        val strokeColor = when {
+            isStop -> palette.red
+            indicatorColor != null -> indicatorColor
+            isActive -> palette.accentBg
+            else -> palette.border
+        }
+        view.setTextColor(textColor)
+        view.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(18).toFloat()
+            setColor(fillColor)
+            setStroke(dp(1), strokeColor)
+        }
+    }
+
+    private fun makeChipButton(
+        label: String,
+        palette: OverlayPalette,
+        filled: Boolean = false,
+        borderColor: Int = palette.border,
+        textColor: Int = if (filled) palette.accentFg else palette.textPrimary,
+        onClick: () -> Unit,
+    ): TextView = TextView(context).apply {
         text = label
-        setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        setTextColor(textColor)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        paint.isFakeBoldText = filled
         gravity = Gravity.CENTER
-        setPadding(dp(10), dp(5), dp(10), dp(5))
+        setPadding(dp(11), dp(6), dp(11), dp(6))
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(14).toFloat()
-            setColor(Color.parseColor("#18181B"))
-            setStroke(dp(1), Color.parseColor("#33FFFFFF"))
+            setColor(if (filled) palette.accentBg else palette.chipSurface)
+            setStroke(dp(1), if (filled) palette.accentBg else borderColor)
         }
         setOnClickListener { onClick() }
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun makeFrostedGlassBackground(
+        palette: OverlayPalette,
+        cornerRadiusPx: Float,
+        topColor: Int,
+        bottomColor: Int,
+        strokeColor: Int,
+    ): LayerDrawable {
+        val base = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(topColor, bottomColor),
+        ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = cornerRadiusPx
+        }
+        val frostSheen = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(
+                palette.sheenTop,
+                Color.argb(if (palette.isDark) 10 else 28, 255, 255, 255),
+                Color.TRANSPARENT,
+            ),
+        ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = cornerRadiusPx
+        }
+        val rim = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = cornerRadiusPx
+            setColor(Color.TRANSPARENT)
+            setStroke(dp(1), strokeColor)
+        }
+        return LayerDrawable(arrayOf(base, frostSheen, rim))
     }
 
     private fun makeSpacer(widthPx: Int = dp(6)): View = View(context).apply {
         layoutParams = LinearLayout.LayoutParams(widthPx, 1)
     }
 
+    // ---- Compact text-only task STOP pill (when Voice bar is hidden) ----
+
     @SuppressLint("ClickableViewAccessibility")
     private fun showStopPillInternal() {
         if (pillContainer != null || isBarVisible) return
+        val palette = OverlayPalette.from(context)
 
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(24).toFloat()
-            setColor(Color.parseColor("#E6101624"))
-            setStroke(dp(1), Color.parseColor("#8E0000"))
+            setColor(palette.surface)
+            setStroke(dp(1), palette.red)
         }
         pillBackground = bg
 
         val statusLabel = TextView(context).apply {
             visibility = View.GONE
-            setTextColor(Color.parseColor("#E3ECFF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(palette.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setPadding(dp(10), 0, dp(6), 0)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -1635,14 +2286,14 @@ class SafetyOverlayManager(
         val stopBadge = TextView(context).apply {
             text = "STOP"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             paint.isFakeBoldText = true
             gravity = Gravity.CENTER
             setPadding(dp(12), dp(7), dp(12), dp(7))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
-                setColor(Color.parseColor("#D32F2F"))
+                setColor(palette.red)
             }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -1706,11 +2357,7 @@ class SafetyOverlayManager(
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
                         Log.i(TAG, "STOP clicked from floating pill: stopping task and full voice session")
-                        killSwitch.triggerStop()
-                        controlCallbacks?.onStopAll?.invoke()
-                        isBarVisible = false
-                        hideBottomBarInternal()
-                        hidePillInternal()
+                        triggerStopAll()
                     }
                     true
                 }
@@ -1730,6 +2377,7 @@ class SafetyOverlayManager(
     private fun updatePillStateInternal(statusText: String?, isActive: Boolean) {
         val label = pillStatusLabel ?: return
         val bg = pillBackground ?: return
+        val palette = OverlayPalette.from(context)
 
         if (isActive && !statusText.isNullOrBlank()) {
             label.text = statusText.take(20)
@@ -1741,15 +2389,19 @@ class SafetyOverlayManager(
         } else {
             label.visibility = View.GONE
             stopGlowAnimation()
-            bg.setStroke(dp(1), Color.parseColor("#8E0000"))
+            bg.setStroke(dp(1), palette.red)
         }
     }
 
     private fun startGlowAnimation(bg: GradientDrawable) {
+        if (isScreenOff || isReducedMotion()) {
+            bg.setStroke(dp(1), OverlayPalette.from(context).borderStrong)
+            return
+        }
         if (glowAnimator?.isRunning == true) return
         val animator = ValueAnimator.ofArgb(
-            Color.parseColor("#55FFFFFF"),
-            Color.parseColor("#E6FFFFFF"),
+            Color.parseColor("#66EF4444"),
+            Color.parseColor("#FFEF4444"),
         ).apply {
             duration = 1400L
             repeatMode = ValueAnimator.REVERSE
@@ -1767,45 +2419,18 @@ class SafetyOverlayManager(
         glowAnimator = null
     }
 
-    private fun startPulseAnimation() {
-        if (pulseAnimator?.isRunning == true) return
-        val animator = ValueAnimator.ofFloat(1.0f, 1.07f).apply {
-            duration = 950L
-            repeatMode = ValueAnimator.REVERSE
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { va ->
-                val scale = va.animatedValue as Float
-                collapsedBubble?.let { bubble ->
-                    bubble.scaleX = scale
-                    bubble.scaleY = scale
-                }
-                collapsedBubbleDot?.alpha = 0.6f + ((scale - 1.0f) / 0.07f) * 0.4f
-            }
-            start()
-        }
-        pulseAnimator = animator
-    }
-
-    private fun stopPulseAnimation() {
-        pulseAnimator?.cancel()
-        pulseAnimator = null
-        collapsedBubble?.let { bubble ->
-            bubble.scaleX = 1f
-            bubble.scaleY = 1f
-        }
-        collapsedBubbleDot?.alpha = 1f
-    }
-
     private fun animateBubbleSnapX(
         view: View,
         params: WindowManager.LayoutParams,
         targetX: Int,
     ) {
         snapAnimator?.cancel()
-        val startX = params.x
-        if (startX == targetX) return
-        snapAnimator = ValueAnimator.ofInt(startX, targetX).apply {
+        if (isReducedMotion() || isScreenOff || params.x == targetX) {
+            params.x = targetX
+            runCatching { windowManager.updateViewLayout(view, params) }
+            return
+        }
+        snapAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
             duration = 220L
             interpolator = DecelerateInterpolator()
             addUpdateListener { va ->
@@ -1820,22 +2445,27 @@ class SafetyOverlayManager(
         }
     }
 
+    // ---- SafetyGate Confirmation Card (unchanged semantics; never approves on outside touch) ----
+
     private fun showConfirmCardInternal(
         confirm: SafetyDecision.Confirm,
         challenge: ActiveApprovalChallenge,
         isLocked: Boolean,
         timeoutMs: Long,
     ): ((String, Long) -> Unit)? {
+        val palette = OverlayPalette.from(context)
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(18), dp(20), dp(16))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(14).toFloat()
-                setColor(Color.parseColor("#0A0A0A"))
-                setStroke(dp(1), Color.parseColor("#66FFFFFF"))
-            }
-            elevation = dp(12).toFloat()
+            background = makeFrostedGlassBackground(
+                palette = palette,
+                cornerRadiusPx = dp(18).toFloat(),
+                topColor = palette.confirmSurface,
+                bottomColor = palette.confirmSurface,
+                strokeColor = palette.borderStrong,
+            )
+            clipToOutline = true
+            elevation = dp(14).toFloat()
         }
 
         val title = TextView(context).apply {
@@ -1844,20 +2474,20 @@ class SafetyOverlayManager(
                 ApprovalKind.MESSAGE -> "Confirm message?"
                 ApprovalKind.OTHER -> "Confirm action?"
             }
-            setTextColor(Color.WHITE)
+            setTextColor(palette.textPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             paint.isFakeBoldText = true
         }
         val appText = TextView(context).apply {
             text = "App: ${confirm.appLabel}"
-            setTextColor(Color.parseColor("#E4E4E7"))
+            setTextColor(palette.textPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(0, dp(10), 0, 0)
         }
         val recipientText = confirm.recipient?.takeIf { it.isNotBlank() }?.let { rec ->
             TextView(context).apply {
                 text = "To: $rec"
-                setTextColor(Color.WHITE)
+                setTextColor(palette.textPrimary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 paint.isFakeBoldText = true
                 setPadding(0, dp(4), 0, 0)
@@ -1866,7 +2496,7 @@ class SafetyOverlayManager(
         val numberOrAppText = confirm.appOrNumber?.takeIf { it.isNotBlank() && it != confirm.appLabel }?.let { num ->
             TextView(context).apply {
                 text = "Number / App: $num"
-                setTextColor(Color.parseColor("#E4E4E7"))
+                setTextColor(palette.textPrimary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 setPadding(0, dp(2), 0, 0)
             }
@@ -1874,20 +2504,20 @@ class SafetyOverlayManager(
         val messageTextView = confirm.messageText?.takeIf { it.isNotBlank() }?.let { msg ->
             TextView(context).apply {
                 text = "Message: \"$msg\""
-                setTextColor(Color.WHITE)
+                setTextColor(palette.textPrimary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 setPadding(0, dp(4), 0, 0)
             }
         }
         val actionText = TextView(context).apply {
             text = "Action: ${confirm.actionSummary}"
-            setTextColor(Color.parseColor("#E4E4E7"))
+            setTextColor(palette.textPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(0, dp(4), 0, 0)
         }
         val reasonText = TextView(context).apply {
             text = confirm.reason
-            setTextColor(Color.parseColor("#A1A1AA"))
+            setTextColor(palette.textSecondary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, dp(8), 0, 0)
         }
@@ -1898,18 +2528,14 @@ class SafetyOverlayManager(
                 else -> "Tap required — voice approval disabled"
             }
             setTextColor(
-                if (confirm.voiceApprovalEligible && !isLocked) {
-                    Color.parseColor("#22C55E")
-                } else {
-                    Color.parseColor("#EF4444")
-                },
+                if (confirm.voiceApprovalEligible && !isLocked) palette.green else palette.red,
             )
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             paint.isFakeBoldText = true
             setPadding(0, dp(8), 0, 0)
         }
         val countdownText = TextView(context).apply {
-            setTextColor(Color.parseColor("#EF4444"))
+            setTextColor(palette.red)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(0, dp(4), 0, dp(12))
         }
@@ -1921,12 +2547,12 @@ class SafetyOverlayManager(
         val denyButton = Button(context).apply {
             text = "Deny"
             setAllCaps(false)
-            setTextColor(Color.WHITE)
+            setTextColor(palette.textPrimary)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.parseColor("#18181B"))
-                setStroke(dp(1), Color.parseColor("#EF4444"))
+                cornerRadius = dp(10).toFloat()
+                setColor(palette.chipSurface)
+                setStroke(dp(1), palette.red)
             }
             setOnClickListener {
                 Log.i(TAG, "Confirmation denied by user (tap)")
@@ -1937,11 +2563,11 @@ class SafetyOverlayManager(
         val allowButton = Button(context).apply {
             text = "Allow"
             setAllCaps(false)
-            setTextColor(Color.BLACK)
+            setTextColor(palette.accentFg)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.WHITE)
+                cornerRadius = dp(10).toFloat()
+                setColor(palette.accentBg)
             }
             setOnClickListener {
                 Log.i(TAG, "Confirmation allowed by user (tap)")
@@ -1950,10 +2576,7 @@ class SafetyOverlayManager(
             }
         }
         buttonRow.addView(denyButton)
-        val spacer = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(12), 1)
-        }
-        buttonRow.addView(spacer)
+        buttonRow.addView(makeSpacer(dp(12)))
         buttonRow.addView(allowButton)
 
         card.addView(title)
@@ -2083,7 +2706,8 @@ class SafetyOverlayManager(
 
     companion object {
         const val CONFIRM_TIMEOUT_MS = 30_000L
-        private const val BUBBLE_SIZE_DP = 56
+        private const val ORB_SIZE_DP = 64
+        private const val MORPH_DURATION_MS = 300L
         private const val DISMISS_BOTTOM_OFFSET_DP = 84
         private const val DISMISS_RADIUS_DP = 76
         private const val CHANNEL_ID = "nextera_kill_switch"

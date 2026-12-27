@@ -15,11 +15,13 @@ import com.sarthi.app.gemini.NanoBananaImageClient
 import java.io.File
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -35,6 +37,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -43,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -63,6 +67,7 @@ fun ChatScreen(
     uiState: ChatUiState,
     conversations: List<ConversationEntity>,
     messages: List<ChatMessageEntity>,
+    contentPadding: PaddingValues = PaddingValues(),
     onInputChanged: (String) -> Unit,
     onSearchChanged: (String) -> Unit,
     onSelectModel: (String) -> Unit,
@@ -127,75 +132,82 @@ fun ChatScreen(
     }
 
     if (showConversationsSheet) {
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { showConversationsSheet = false },
-            title = {
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = Color(0xEC0C0C0F),
+            contentColor = Color.White,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Chats")
+                    Text("Chats", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     TextButton(
                         onClick = {
                             onNewConversation()
                             showConversationsSheet = false
                         },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text("+ New") }
                 }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = uiState.searchQuery,
-                        onValueChange = onSearchChanged,
-                        placeholder = { Text("Search chats…") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    LazyColumn(modifier = Modifier.height(260.dp)) {
-                        items(conversations, key = { it.id }) { conv ->
-                            val selected = conv.id == uiState.activeConversationId
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        onSelectConversation(conv.id)
-                                        showConversationsSheet = false
-                                    }
-                                    .background(
-                                        if (selected) MaterialTheme.colorScheme.secondaryContainer
-                                        else MaterialTheme.colorScheme.surface,
-                                        RoundedCornerShape(10.dp),
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = conv.title,
-                                    maxLines = 1,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    onClick = {
-                                        renameTarget = conv
-                                        renameDraft = conv.title
-                                    },
-                                ) { Text("Edit") }
-                                TextButton(onClick = { onDeleteConversation(conv.id) }) {
-                                    Text("Del", color = MaterialTheme.colorScheme.error)
+                OutlinedTextField(
+                    value = uiState.searchQuery,
+                    onValueChange = onSearchChanged,
+                    placeholder = { Text("Search chats…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                LazyColumn(modifier = Modifier.height(280.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(conversations, key = { it.id }) { conv ->
+                        val selected = conv.id == uiState.activeConversationId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable {
+                                    onSelectConversation(conv.id)
+                                    showConversationsSheet = false
                                 }
-                            }
+                                .background(
+                                    if (selected) Color(0xFF1F1F24) else Color.Transparent,
+                                    RoundedCornerShape(12.dp),
+                                )
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = conv.title,
+                                maxLines = 1,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    renameTarget = conv
+                                    renameDraft = conv.title
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Edit") }
+                            TextButton(
+                                onClick = { onDeleteConversation(conv.id) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Del", color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showConversationsSheet = false }) { Text("Close") }
-            },
-        )
+            }
+        }
     }
 
     Scaffold(
@@ -212,12 +224,16 @@ fun ChatScreen(
                         maxLines = 1,
                     )
                 },
-                navigationIcon = {
-                    TextButton(onClick = onBack) { Text("Back") }
-                },
+                navigationIcon = {},
                 actions = {
-                    TextButton(onClick = { showConversationsSheet = true }) { Text("Chats") }
-                    TextButton(onClick = { showModelMenu = true }) {
+                    TextButton(
+                        onClick = { showConversationsSheet = true },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Chats") }
+                    TextButton(
+                        onClick = { showModelMenu = true },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
                         Text(if (uiState.selectedModel.contains("lite")) "Lite" else "Flash")
                     }
                     DropdownMenu(
@@ -247,6 +263,7 @@ fun ChatScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .padding(bottom = contentPadding.calculateBottomPadding())
                 .imePadding(),
         ) {
             uiState.statusNotice?.let { notice ->
@@ -415,21 +432,29 @@ fun ChatScreen(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                             )
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                     ) { Text("Photo", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
                     OutlinedButton(
                         onClick = onImagine,
                         enabled = uiState.inputText.isNotBlank() && !uiState.isGenerating,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                     ) { Text("Imagine", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
                     OutlinedButton(
                         onClick = onStartVoice,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                     ) { Text("Voice", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
                     OutlinedButton(
                         onClick = onDoThis,
                         enabled = uiState.inputText.isNotBlank() && !uiState.isTaskRunning,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                     ) { Text("Do this", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
                 }
             }

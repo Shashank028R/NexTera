@@ -40,6 +40,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
@@ -92,7 +94,15 @@ fun NexTeraParticleBackground(
     var rippleStartSec by remember { mutableStateOf(-10f) }
     var frameTick by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(Unit) {
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) return@LaunchedEffect
         val startNanos = withFrameNanos { it }
         while (true) {
             withFrameNanos { now ->
@@ -198,8 +208,15 @@ fun NexTeraLogo(
     animated: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+    val effectiveAnimated = animated && !reducedMotion
     val infinite = rememberInfiniteTransition(label = "nexteraLogo")
-    val spin by if (animated) {
+    val spin by if (effectiveAnimated) {
         infinite.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
@@ -209,7 +226,7 @@ fun NexTeraLogo(
     } else {
         remember { mutableStateOf(0f) }
     }
-    val pulse by if (animated) {
+    val pulse by if (effectiveAnimated) {
         infinite.animateFloat(
             initialValue = 0.96f,
             targetValue = 1.03f,

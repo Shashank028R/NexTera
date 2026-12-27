@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -50,14 +52,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sarthi.app.R
 import com.sarthi.app.agent.PersistedTask
 import com.sarthi.app.agent.TaskUiState
 import com.sarthi.app.voice.ScreenShareStats
 import com.sarthi.app.voice.VoiceUiState
 
 /**
- * Full-screen monochrome NexTera Live interface.
- * Pure black canvas, crisp white outlines, green/red strictly for status indicators.
+ * Full-screen Live Voice UI (intentionally no bottom navigation bar).
+ * Always keeps a clear Close/Back control, STOP button, and surfaces any active
+ * SafetyGate approval notice clearly on screen.
  */
 @Composable
 fun LiveVoiceScreen(
@@ -65,6 +69,7 @@ fun LiveVoiceScreen(
     shareStats: ScreenShareStats = ScreenShareStats(),
     taskState: TaskUiState,
     pausedTask: PersistedTask?,
+    pendingConfirmNotice: String? = null,
     taskInput: String,
     onTaskInputChanged: (String) -> Unit,
     onRunTask: () -> Unit,
@@ -79,6 +84,7 @@ fun LiveVoiceScreen(
     initialShowKeyboard: Boolean = false,
 ) {
     val visualState = resolveVisualState(voiceState, taskState)
+    val reducedMotion = rememberReducedMotion()
     var showKeyboardInput by remember(initialShowKeyboard) { mutableStateOf(initialShowKeyboard) }
     val captionScroll = rememberScrollState()
 
@@ -91,19 +97,19 @@ fun LiveVoiceScreen(
     }
     val indicatorColor by animateColorAsState(
         targetValue = indicatorTarget,
-        animationSpec = tween(320),
+        animationSpec = tween(if (reducedMotion) 0 else 280),
         label = "liveIndicator",
     )
     val smoothLevel by animateFloatAsState(
-        targetValue = voiceState.audioLevel.coerceIn(0f, 1f),
-        animationSpec = tween(110),
+        targetValue = if (reducedMotion) 0f else voiceState.audioLevel.coerceIn(0f, 1f),
+        animationSpec = tween(if (reducedMotion) 0 else 110),
         label = "audioLevel",
     )
 
-    val breathe = if (visualState != NexTeraVisualState.IDLE) {
+    val breathe = if (!reducedMotion && visualState != NexTeraVisualState.IDLE) {
         val infinite = rememberInfiniteTransition(label = "livePulse")
         val value by infinite.animateFloat(
-            initialValue = 0.85f,
+            initialValue = 0.88f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
                 animation = tween(1600, easing = FastOutSlowInEasing),
@@ -113,7 +119,7 @@ fun LiveVoiceScreen(
         )
         value
     } else {
-        0.65f
+        0.75f
     }
 
     LaunchedEffect(voiceState.transcriptLog.size, voiceState.lastModelTranscript, voiceState.lastUserTranscript) {
@@ -132,29 +138,61 @@ fun LiveVoiceScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Top bar
+            // Top bar: clear Back/Close control + STOP always reachable
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "NexTera",
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Row {
-                    TextButton(onClick = onOpenHistory) {
-                        Text("History", color = NexTeraColors.TextSecondary)
+                Surface(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable(onClick = onEndVoice)
+                        .semantics { contentDescription = "Close live voice" },
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color(0xCC0A0A0A),
+                    border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        NexTeraLineIcon(
+                            iconRes = R.drawable.ic_line_back,
+                            tint = Color.White,
+                            size = 18.dp,
+                        )
+                        Text("Close", color = Color.White, style = MaterialTheme.typography.labelLarge)
                     }
-                    TextButton(onClick = onOpenSettings) {
-                        Text("Settings", color = NexTeraColors.TextSecondary)
-                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    TextButton(
+                        onClick = onOpenHistory,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("History", color = NexTeraColors.TextSecondary) }
+                    TextButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Settings", color = NexTeraColors.TextSecondary) }
+                    Button(
+                        onClick = onEndVoice,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NexTeraColors.IndicatorRed,
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("STOP", fontWeight = FontWeight.Bold) }
                 }
             }
 
-            // Center state + live captions
+            // Center state + pending approval notice + live captions
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -166,7 +204,7 @@ fun LiveVoiceScreen(
             ) {
                 NexTeraLogo(
                     size = (60f + smoothLevel * 18f * breathe).dp,
-                    animated = visualState != NexTeraVisualState.IDLE,
+                    animated = !reducedMotion && visualState != NexTeraVisualState.IDLE,
                 )
                 Spacer(modifier = Modifier.height(16.dp))
                 Surface(
@@ -204,6 +242,48 @@ fun LiveVoiceScreen(
                             color = Color.White,
                             style = MaterialTheme.typography.labelLarge,
                         )
+                    }
+                }
+
+                // Surface any active SafetyGate approval prompt right on Live Voice screen
+                pendingConfirmNotice?.takeIf { it.isNotBlank() }?.let { raw ->
+                    Spacer(modifier = Modifier.height(14.dp))
+                    val isVoiceEligible = raw.startsWith("VOICE_ELIGIBLE|")
+                    val textBody = raw.removePrefix("VOICE_ELIGIBLE|").removePrefix("TAP_ONLY|")
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xE60C0C0F),
+                        border = BorderStroke(
+                            1.5.dp,
+                            if (isVoiceEligible) NexTeraColors.IndicatorGreen else NexTeraColors.IndicatorRed,
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Approval required",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = textBody,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = if (isVoiceEligible) {
+                                    "Say \"Allow\" or use the confirmation card on screen."
+                                } else {
+                                    "Tap Allow or Deny on the confirmation card on screen."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isVoiceEligible) NexTeraColors.IndicatorGreen else NexTeraColors.IndicatorRed,
+                            )
+                        }
                     }
                 }
 
@@ -273,12 +353,18 @@ fun LiveVoiceScreen(
                                 Text(it, color = NexTeraColors.TextSecondary, style = MaterialTheme.typography.bodySmall)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = onResumeTask, modifier = Modifier.weight(1f)) {
-                                    Text("Resume")
-                                }
-                                TextButton(onClick = onDiscardPausedTask, modifier = Modifier.weight(1f)) {
-                                    Text("Discard", color = NexTeraColors.IndicatorRed)
-                                }
+                                Button(
+                                    onClick = onResumeTask,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp),
+                                ) { Text("Resume") }
+                                TextButton(
+                                    onClick = onDiscardPausedTask,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp),
+                                ) { Text("Discard", color = NexTeraColors.IndicatorRed) }
                             }
                         }
                     }
@@ -313,13 +399,12 @@ fun LiveVoiceScreen(
                             showKeyboardInput = false
                         },
                         enabled = taskInput.isNotBlank(),
-                    ) {
-                        Text("Go")
-                    }
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Go") }
                 }
             }
 
-            // Minimal monochrome control buttons (white outline; red for mute/end, green for active share)
+            // Minimal monochrome control buttons (all >= 56dp touch targets)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -341,7 +426,7 @@ fun LiveVoiceScreen(
                 )
                 RoundControlButton(
                     text = "SCR",
-                    label = if (voiceState.isScreenSharing) "Stop Share" else "Screen",
+                    label = if (voiceState.isScreenSharing) "Stop" else "Share",
                     borderColor = if (voiceState.isScreenSharing) NexTeraColors.IndicatorGreen else NexTeraColors.BorderSubtle,
                     onClick = onToggleScreenShare,
                 )
@@ -353,7 +438,7 @@ fun LiveVoiceScreen(
                 )
                 RoundControlButton(
                     text = "END",
-                    label = "End",
+                    label = "Stop",
                     borderColor = NexTeraColors.IndicatorRed,
                     textColor = NexTeraColors.IndicatorRed,
                     onClick = onEndVoice,

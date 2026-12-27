@@ -26,12 +26,24 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.sarthi.app.extras.ExtrasSection
+import com.sarthi.app.ui.ImagesScreen
+import com.sarthi.app.ui.NexTeraBottomNavBar
+import com.sarthi.app.ui.QuickCommandSheet
+import com.sarthi.app.ui.ToolsScreen
+import com.sarthi.app.ui.rememberReducedMotion
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -183,8 +195,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private var pendingShortcutVoiceStart by mutableStateOf(false)
+    private var pendingUnlockForAssist by mutableStateOf(false)
     private var openKeyboardRequest by mutableStateOf(0)
     private var pendingScreenShareConsent by mutableStateOf(0)
+    private var pendingOpenResearch by mutableStateOf(0)
     private var pendingSharedText by mutableStateOf<String?>(null)
     private var pendingSharedImageUri by mutableStateOf<Uri?>(null)
 
@@ -204,19 +218,36 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun handleIncomingAction(incoming: Intent?) {
+        val action = incoming?.action ?: return
+        when (action) {
+            ACTION_START_VOICE, SHORTCUT_START_VOICE -> {
+                pendingShortcutVoiceStart = true
+            }
+
+            Intent.ACTION_ASSIST, ACTION_ASSIST_START_VOICE, ACTION_ASSIST_UNLOCK_PROMPT -> {
+                // Privacy: never inspect Intent.EXTRA_ASSIST_* screen extras on invocation.
+                val keyguard = getSystemService(android.app.KeyguardManager::class.java)
+                val locked = keyguard?.isKeyguardLocked == true
+                if (locked || action == ACTION_ASSIST_UNLOCK_PROMPT) {
+                    Log.i(TAG, "Assist invoked while locked; asking to unlock before starting voice")
+                    pendingUnlockForAssist = true
+                } else {
+                    pendingShortcutVoiceStart = true
+                }
+            }
+
+            ACTION_OPEN_KEYBOARD -> openKeyboardRequest++
+            ACTION_REQUEST_SCREEN_SHARE -> pendingScreenShareConsent++
+            ACTION_OPEN_RESEARCH -> pendingOpenResearch++
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         captureShareIntent(intent)
-        if (isVoiceStartIntent(intent)) {
-            pendingShortcutVoiceStart = true
-        }
-        if (intent.action == ACTION_OPEN_KEYBOARD) {
-            openKeyboardRequest++
-        }
-        if (intent.action == ACTION_REQUEST_SCREEN_SHARE) {
-            pendingScreenShareConsent++
-        }
+        handleIncomingAction(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -226,15 +257,7 @@ class MainActivity : ComponentActivity() {
         // Phase 19: Guarantee no stale extracted temp files survive across app restarts.
         FileTempStore.create(applicationContext.filesDir).clearAll()
         captureShareIntent(intent)
-        if (isVoiceStartIntent(intent)) {
-            pendingShortcutVoiceStart = true
-        }
-        if (intent?.action == ACTION_OPEN_KEYBOARD) {
-            openKeyboardRequest++
-        }
-        if (intent?.action == ACTION_REQUEST_SCREEN_SHARE) {
-            pendingScreenShareConsent++
-        }
+        handleIncomingAction(intent)
         Log.i(TAG, "MainActivity started")
 
         setContent {
@@ -281,6 +304,11 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(pendingScreenShareConsent) {
                     if (pendingScreenShareConsent > 0 && !voiceState.isScreenSharing) {
                         requestScreenShare()
+                    }
+                }
+                LaunchedEffect(pendingOpenResearch) {
+                    if (pendingOpenResearch > 0) {
+                        viewModel.openResearch()
                     }
                 }
                 val copyResultText: (String) -> Unit = { text ->
@@ -351,9 +379,30 @@ class MainActivity : ComponentActivity() {
                         SarthiAccessibilityService.refreshOverlayNotification()
                     }
                     if (micGranted) {
-                        VoiceForegroundService.start(this)
+                        val hasKey = EncryptedApiKeyStore.create(this).hasKey()
+                        if (!hasKey) {
+                            viewModel.openSettings()
+                            Toast.makeText(this, "Add your Gemini API key to start Live Voice.", Toast.LENGTH_LONG).show()
+                        } else {
+                            VoiceForegroundService.start(this)
+                        }
                     } else {
                         Log.w(TAG, "RECORD_AUDIO permission denied")
+                        Toast.makeText(
+                            this,
+                            "Microphone permission is required for Live Voice. Enable it in App Info > Permissions.",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                            runCatching {
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:$packageName"),
+                                    ),
+                                )
+                            }
+                        }
                     }
                 }
                 val lifecycleOwner = LocalLifecycleOwner.current
@@ -379,30 +428,69 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val startVoiceWithPermissions: () -> Unit = {
-                    val micGranted = ContextCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.RECORD_AUDIO,
-                    ) == PackageManager.PERMISSION_GRANTED
-                    val notifGranted = ContextCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.POST_NOTIFICATIONS,
-                    ) == PackageManager.PERMISSION_GRANTED
-                    if (micGranted && notifGranted) {
-                        VoiceForegroundService.start(this)
+                    val hasKey = EncryptedApiKeyStore.create(this).hasKey()
+                    if (!hasKey) {
+                        viewModel.openSettings()
+                        Toast.makeText(
+                            this,
+                            "Add your Gemini API key to start Live Voice.",
+                            Toast.LENGTH_LONG,
+                        ).show()
                     } else {
-                        val perms = buildList {
-                            if (!micGranted) add(Manifest.permission.RECORD_AUDIO)
-                            if (!notifGranted) add(Manifest.permission.POST_NOTIFICATIONS)
-                        }.toTypedArray()
-                        voicePermissionLauncher.launch(perms)
+                        val micGranted = ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        val notifGranted = ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (micGranted && notifGranted) {
+                            VoiceForegroundService.start(this)
+                        } else {
+                            val perms = buildList {
+                                if (!micGranted) add(Manifest.permission.RECORD_AUDIO)
+                                if (!notifGranted) add(Manifest.permission.POST_NOTIFICATIONS)
+                            }.toTypedArray()
+                            voicePermissionLauncher.launch(perms)
+                        }
                     }
                 }
 
-                // Auto-start voice when opened via Quick Settings tile or app shortcut.
+                // Auto-start voice when opened via Quick Settings tile, app shortcut, or unlocked assistant trigger.
                 LaunchedEffect(pendingShortcutVoiceStart) {
                     if (pendingShortcutVoiceStart) {
                         pendingShortcutVoiceStart = false
                         startVoiceWithPermissions()
+                    }
+                }
+
+                // Lock screen assistant invocation: require unlock before starting the microphone.
+                LaunchedEffect(pendingUnlockForAssist) {
+                    if (pendingUnlockForAssist) {
+                        pendingUnlockForAssist = false
+                        val km = getSystemService(android.app.KeyguardManager::class.java)
+                        if (km?.isKeyguardLocked == true) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Unlock your phone to use NexTera Voice.",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                            km.requestDismissKeyguard(
+                                this@MainActivity,
+                                object : android.app.KeyguardManager.KeyguardDismissCallback() {
+                                    override fun onDismissSucceeded() {
+                                        startVoiceWithPermissions()
+                                    }
+
+                                    override fun onDismissCancelled() {
+                                        Log.i(TAG, "Unlock dismissed; keeping mic off")
+                                    }
+                                },
+                            )
+                        } else {
+                            startVoiceWithPermissions()
+                        }
                     }
                 }
 
@@ -429,6 +517,9 @@ class MainActivity : ComponentActivity() {
                         ?: voiceState.lastUserTranscript.takeIf { it.isNotBlank() }
                     val animating = voiceState.isRunning &&
                         (voiceState.isSpeaking || taskActive || voiceState.isScreenSharing || !voiceState.isMuted)
+                    SarthiAccessibilityService.updateVoiceVisualState(
+                        com.sarthi.app.ui.resolveVisualState(voiceState, uiState.taskState),
+                    )
                     if (voiceState.isRunning) {
                         SarthiAccessibilityService.updateVoiceBottomBar(
                             visible = true,
@@ -449,8 +540,53 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val pendingConfirmNotice by SarthiAccessibilityService.pendingConfirmNotice.collectAsStateWithLifecycle()
+                val filesStateForSettings by filesViewModel.uiState.collectAsStateWithLifecycle()
+                var showQuickCommandSheet by remember { mutableStateOf(false) }
+                val reducedMotion = rememberReducedMotion()
+
+                LaunchedEffect(uiState.taskState.status) {
+                    if (uiState.taskState.status == com.sarthi.app.agent.TaskStatus.ASKING_USER) {
+                        showQuickCommandSheet = true
+                    }
+                }
+
                 BackHandler(enabled = uiState.currentScreen != SarthiScreen.HOME) {
-                    viewModel.navigateHome()
+                    when (uiState.currentScreen) {
+                        SarthiScreen.FILES,
+                        SarthiScreen.RESEARCH,
+                        SarthiScreen.IMAGES,
+                        SarthiScreen.ROUTINES,
+                        SarthiScreen.REMINDERS,
+                        SarthiScreen.EXTRAS,
+                        SarthiScreen.HISTORY,
+                        -> viewModel.openTools()
+                        else -> viewModel.navigateHome()
+                    }
+                }
+
+                val showBottomNav = !voiceState.isRunning && uiState.currentScreen in setOf(
+                    SarthiScreen.HOME,
+                    SarthiScreen.CHAT,
+                    SarthiScreen.TOOLS,
+                    SarthiScreen.SETTINGS,
+                )
+                val navBottomPadding = if (showBottomNav) PaddingValues(bottom = 86.dp) else PaddingValues()
+
+                if (showQuickCommandSheet) {
+                    QuickCommandSheet(
+                        taskInput = uiState.taskInput,
+                        userReplyInput = uiState.userReplyInput,
+                        taskState = uiState.taskState,
+                        hasSavedKey = uiState.hasSavedKey,
+                        isAccessibilityEnabled = serviceConnected || enabledInSettings,
+                        onTaskInputChanged = viewModel::onTaskInputChanged,
+                        onUserReplyInputChanged = viewModel::onUserReplyInputChanged,
+                        onRunTask = viewModel::runTask,
+                        onStopTask = viewModel::stopTask,
+                        onSubmitReply = viewModel::submitUserReply,
+                        onDismiss = { showQuickCommandSheet = false },
+                    )
                 }
 
                 NexTeraParticleBackground(
@@ -460,15 +596,20 @@ class MainActivity : ComponentActivity() {
                         1f
                     },
                 ) {
+                Box(modifier = Modifier.fillMaxSize()) {
                 AnimatedContent(
                     targetState = uiState.currentScreen to voiceState.isRunning,
                     transitionSpec = {
-                        val forward = targetState.first != SarthiScreen.HOME || (initialState.first == SarthiScreen.HOME && targetState.second)
-                        val slideOffset: (Int) -> Int = { fullWidth -> if (forward) fullWidth / 12 else -fullWidth / 12 }
-                        (fadeIn(animationSpec = tween(260)) + slideInHorizontally(animationSpec = tween(280), initialOffsetX = slideOffset))
-                            .togetherWith(
-                                fadeOut(animationSpec = tween(200)) + slideOutHorizontally(animationSpec = tween(220), targetOffsetX = { -slideOffset(it) }),
-                            )
+                        if (reducedMotion) {
+                            fadeIn(tween(0)).togetherWith(fadeOut(tween(0)))
+                        } else {
+                            val forward = targetState.first != SarthiScreen.HOME || (initialState.first == SarthiScreen.HOME && targetState.second)
+                            val slideOffset: (Int) -> Int = { fullWidth -> if (forward) fullWidth / 16 else -fullWidth / 16 }
+                            (fadeIn(animationSpec = tween(180)) + slideInHorizontally(animationSpec = tween(200), initialOffsetX = slideOffset))
+                                .togetherWith(
+                                    fadeOut(animationSpec = tween(140)) + slideOutHorizontally(animationSpec = tween(160), targetOffsetX = { -slideOffset(it) }),
+                                )
+                        }
                     },
                     label = "screenTransition",
                 ) { (screen, isVoiceRunning) ->
@@ -480,6 +621,7 @@ class MainActivity : ComponentActivity() {
                                 shareStats = shareStats,
                                 taskState = uiState.taskState,
                                 pausedTask = uiState.persistedActiveTask,
+                                pendingConfirmNotice = pendingConfirmNotice,
                                 taskInput = uiState.taskInput,
                                 onTaskInputChanged = viewModel::onTaskInputChanged,
                                 onRunTask = viewModel::runTask,
@@ -497,35 +639,22 @@ class MainActivity : ComponentActivity() {
                             HomeScreen(
                                 hasSavedKey = uiState.hasSavedKey,
                                 isAccessibilityEnabled = serviceConnected || enabledInSettings,
-                                isNotificationAccessEnabled = notificationAccessEnabled,
-                                callingPermissionsGranted = callingPermissionsGranted,
-                                notificationsGranted = notificationsGranted,
-                                dailyRequestCount = dailyRequestCount,
-                                dailyRequestBudget = dailyRequestBudget,
-                                quotaDashboard = quotaDashboard,
-                                onOpenAiStudioLimits = {
-                                    openSafeUrl(RequestCounter.AI_STUDIO_RATE_LIMITS_URL)
-                                },
                                 voiceState = voiceState,
-                                taskInput = uiState.taskInput,
-                                userReplyInput = uiState.userReplyInput,
                                 taskState = uiState.taskState,
                                 latestResultCard = uiState.latestResultCard ?: voiceResultCard,
                                 pausedTask = uiState.persistedActiveTask,
+                                contentPadding = navBottomPadding,
                                 onStartVoice = startVoiceWithPermissions,
                                 onStopVoice = { VoiceForegroundService.stop(this@MainActivity) },
-                                onTaskInputChanged = viewModel::onTaskInputChanged,
-                                onUserReplyInputChanged = viewModel::onUserReplyInputChanged,
-                                onRunTask = viewModel::runTask,
-                                onStopTask = viewModel::stopTask,
+                                onOpenQuickCommand = { showQuickCommandSheet = true },
+                                onOpenChat = viewModel::openChat,
+                                onOpenFiles = viewModel::openFiles,
+                                onOpenHistory = viewModel::openHistory,
+                                onOpenSettings = viewModel::openSettings,
                                 onResumeTask = viewModel::resumeTask,
                                 onDiscardPausedTask = viewModel::discardPausedTask,
-                                onSubmitReply = viewModel::submitUserReply,
+                                onStopTask = viewModel::stopTask,
                                 onClearLog = viewModel::clearTaskLog,
-                                onOpenChat = viewModel::openChat,
-                                onOpenResearch = viewModel::openResearch,
-                                onOpenFiles = viewModel::openFiles,
-                                onOpenExtras = viewModel::openExtras,
                                 onCopyResult = copyResultText,
                                 onShareResult = shareResultText,
                                 onOpenResultLink = openSafeUrl,
@@ -533,25 +662,6 @@ class MainActivity : ComponentActivity() {
                                 onDismissResult = {
                                     viewModel.dismissResultCard()
                                     VoiceSessionManager.dismissResultCard()
-                                },
-                                onOpenSettings = viewModel::openSettings,
-                                onOpenHistory = viewModel::openHistory,
-                                onOpenAccessibilitySettings = {
-                                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                                },
-                                onOpenNotificationAccessSettings = {
-                                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                                },
-                                onRequestCallingPermissions = {
-                                    callingPermissionLauncher.launch(
-                                        arrayOf(
-                                            Manifest.permission.READ_CONTACTS,
-                                            Manifest.permission.CALL_PHONE,
-                                        ),
-                                    )
-                                },
-                                onRequestNotifications = {
-                                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 },
                             )
                         }
@@ -565,6 +675,7 @@ class MainActivity : ComponentActivity() {
                             uiState = chatState,
                             conversations = chatConversations,
                             messages = chatMessages,
+                            contentPadding = navBottomPadding,
                             onInputChanged = chatViewModel::onInputChanged,
                             onSearchChanged = chatViewModel::onSearchQueryChanged,
                             onSelectModel = chatViewModel::selectModel,
@@ -580,6 +691,26 @@ class MainActivity : ComponentActivity() {
                             onStop = chatViewModel::stopGenerating,
                             onStartVoice = startVoiceWithPermissions,
                             onBack = viewModel::navigateHome,
+                        )
+                    }
+
+                    SarthiScreen.TOOLS -> {
+                        ToolsScreen(
+                            contentPadding = navBottomPadding,
+                            onOpenFiles = viewModel::openFiles,
+                            onOpenResearch = viewModel::openResearch,
+                            onOpenImages = viewModel::openImages,
+                            onOpenRoutines = viewModel::openRoutines,
+                            onOpenReminders = viewModel::openReminders,
+                            onOpenHistory = viewModel::openHistory,
+                        )
+                    }
+
+                    SarthiScreen.IMAGES -> {
+                        ImagesScreen(
+                            quotaDashboard = quotaDashboard,
+                            onOpenImageSettings = viewModel::openSettings,
+                            onBack = viewModel::openTools,
                         )
                     }
 
@@ -600,7 +731,7 @@ class MainActivity : ComponentActivity() {
                             onOpenChromeSearch = { q ->
                                 openSafeUrl("https://www.google.com/search?q=${Uri.encode(q)}")
                             },
-                            onBack = viewModel::navigateHome,
+                            onBack = viewModel::openTools,
                         )
                     }
 
@@ -619,16 +750,25 @@ class MainActivity : ComponentActivity() {
                             onAllowRead = filesViewModel::allowPendingRead,
                             onDenyRead = filesViewModel::denyPendingRead,
                             onClearTempNow = filesViewModel::clearAllTempNow,
-                            onBack = viewModel::navigateHome,
+                            onBack = viewModel::openTools,
                         )
                     }
 
-                    SarthiScreen.EXTRAS -> {
+                    SarthiScreen.ROUTINES,
+                    SarthiScreen.REMINDERS,
+                    SarthiScreen.EXTRAS,
+                    -> {
                         val extrasState by extrasViewModel.uiState.collectAsStateWithLifecycle()
+                        val section = when (screen) {
+                            SarthiScreen.ROUTINES -> ExtrasSection.ROUTINES
+                            SarthiScreen.REMINDERS -> ExtrasSection.REMINDERS
+                            else -> ExtrasSection.ALL
+                        }
                         ExtrasScreen(
                             uiState = extrasState,
                             dailyRequestCount = dailyRequestCount,
                             dailyBudget = dailyRequestBudget,
+                            section = section,
                             onBudgetInputChanged = extrasViewModel::onBudgetInputChanged,
                             onSaveBudget = extrasViewModel::saveDailyBudget,
                             onSummarizeNotifications = extrasViewModel::summarizeNotifications,
@@ -645,7 +785,7 @@ class MainActivity : ComponentActivity() {
                             onReminderTitleChanged = extrasViewModel::onReminderTitleChanged,
                             onAddReminder = extrasViewModel::addReminder,
                             onDeleteReminder = extrasViewModel::deleteReminder,
-                            onBack = viewModel::navigateHome,
+                            onBack = viewModel::openTools,
                         )
                     }
 
@@ -654,6 +794,16 @@ class MainActivity : ComponentActivity() {
                         SettingsScreen(
                             uiState = uiState,
                             dailyRequestCount = dailyRequestCount,
+                            dailyRequestBudget = dailyRequestBudget,
+                            quotaDashboard = quotaDashboard,
+                            isAccessibilityEnabled = serviceConnected || enabledInSettings,
+                            notificationsGranted = notificationsGranted,
+                            isNotificationAccessEnabled = notificationAccessEnabled,
+                            callingPermissionsGranted = callingPermissionsGranted,
+                            hasFileAccess = filesStateForSettings.hasAllFilesAccess || filesStateForSettings.selectedFolderLabel != null,
+                            tempFileCount = filesStateForSettings.tempFileCount,
+                            tempBytes = filesStateForSettings.tempBytes,
+                            contentPadding = navBottomPadding,
                             providerState = providerState,
                             onProviderSelected = providerViewModel::onNewProviderSelected,
                             onProviderLabelChanged = providerViewModel::onNewLabelChanged,
@@ -668,6 +818,10 @@ class MainActivity : ComponentActivity() {
                             onSaveKey = viewModel::saveApiKey,
                             onTestKey = viewModel::testApiKey,
                             onClearKey = viewModel::clearApiKey,
+                            onSaveDailyBudget = { budget -> RequestCounter.setDailyBudget(budget) },
+                            onOpenAiStudioLimits = {
+                                openSafeUrl(RequestCounter.AI_STUDIO_RATE_LIMITS_URL)
+                            },
                             onPlannerModelChanged = viewModel::onPlannerModelChanged,
                             onFallbackModelChanged = viewModel::onFallbackModelChanged,
                             onLiveModelChanged = viewModel::onLiveModelChanged,
@@ -679,6 +833,27 @@ class MainActivity : ComponentActivity() {
                             onAddKnowledge = viewModel::addKnowledgeEntry,
                             onDeleteKnowledge = viewModel::deleteKnowledgeEntry,
                             onResetKnowledge = viewModel::resetKnowledgeDefaults,
+                            onOpenAccessibilitySettings = {
+                                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            },
+                            onRequestNotifications = {
+                                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            },
+                            onOpenNotificationAccessSettings = {
+                                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                            },
+                            onRequestCallingPermissions = {
+                                callingPermissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.READ_CONTACTS,
+                                        Manifest.permission.CALL_PHONE,
+                                    ),
+                                )
+                            },
+                            onOpenFiles = viewModel::openFiles,
+                            onClearTempFiles = filesViewModel::clearAllTempNow,
+                            onOpenHistory = viewModel::openHistory,
+                            onClearHistory = viewModel::clearHistory,
                             onBack = viewModel::navigateHome,
                         )
                     }
@@ -689,7 +864,22 @@ class MainActivity : ComponentActivity() {
                         onCopy = copyResultText,
                         onShare = shareResultText,
                         onOpenLink = openSafeUrl,
-                        onBack = viewModel::navigateHome,
+                        onBack = viewModel::openTools,
+                    )
+                }
+                }
+                if (showBottomNav) {
+                    NexTeraBottomNavBar(
+                        currentScreen = uiState.currentScreen,
+                        onSelectTab = { tab ->
+                            when (tab) {
+                                com.sarthi.app.ui.NexTeraTab.HOME -> viewModel.navigateHome()
+                                com.sarthi.app.ui.NexTeraTab.CHAT -> viewModel.openChat()
+                                com.sarthi.app.ui.NexTeraTab.TOOLS -> viewModel.openTools()
+                                com.sarthi.app.ui.NexTeraTab.SETTINGS -> viewModel.openSettings()
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
                 }
@@ -707,7 +897,10 @@ class MainActivity : ComponentActivity() {
         const val TAG = "Sarthi"
         const val ACTION_START_VOICE = "com.sarthi.app.START_VOICE_FROM_TILE"
         const val SHORTCUT_START_VOICE = "com.sarthi.app.SHORTCUT_START_VOICE"
+        const val ACTION_ASSIST_START_VOICE = "com.sarthi.app.ACTION_ASSIST_START_VOICE"
+        const val ACTION_ASSIST_UNLOCK_PROMPT = "com.sarthi.app.ACTION_ASSIST_UNLOCK_PROMPT"
         const val ACTION_OPEN_KEYBOARD = "com.sarthi.app.ACTION_OPEN_KEYBOARD"
+        const val ACTION_OPEN_RESEARCH = "com.sarthi.app.ACTION_OPEN_RESEARCH"
         const val ACTION_REQUEST_SCREEN_SHARE = "com.sarthi.app.ACTION_REQUEST_SCREEN_SHARE"
     }
 }

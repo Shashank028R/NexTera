@@ -31,8 +31,12 @@ import kotlinx.coroutines.launch
 enum class SarthiScreen {
     HOME,
     CHAT,
+    TOOLS,
     RESEARCH,
     FILES,
+    IMAGES,
+    ROUTINES,
+    REMINDERS,
     EXTRAS,
     SETTINGS,
     HISTORY,
@@ -110,8 +114,24 @@ class MainViewModel(
         _uiState.update { it.copy(currentScreen = SarthiScreen.CHAT) }
     }
 
+    fun openTools() {
+        _uiState.update { it.copy(currentScreen = SarthiScreen.TOOLS) }
+    }
+
     fun openResearch() {
         _uiState.update { it.copy(currentScreen = SarthiScreen.RESEARCH) }
+    }
+
+    fun openImages() {
+        _uiState.update { it.copy(currentScreen = SarthiScreen.IMAGES) }
+    }
+
+    fun openRoutines() {
+        _uiState.update { it.copy(currentScreen = SarthiScreen.ROUTINES) }
+    }
+
+    fun openReminders() {
+        _uiState.update { it.copy(currentScreen = SarthiScreen.REMINDERS) }
     }
 
     fun openExtras() {

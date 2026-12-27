@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="com.sarthi.app.voice.NexTeraVoiceInteractionSessionService"
+    android:recognitionService="com.sarthi.app.voice.NexTeraRecognitionService"
+    android:settingsActivity="com.sarthi.app.MainActivity"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="true"
+    android:supportsLocalInteraction="false" />

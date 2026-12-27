@@ -14,56 +14,48 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.sarthi.app.R
 import com.sarthi.app.agent.PersistedTask
 import com.sarthi.app.agent.StepLogKind
 import com.sarthi.app.agent.TaskStatus
@@ -71,319 +63,232 @@ import com.sarthi.app.agent.TaskUiState
 import com.sarthi.app.gemini.LiveConnectionState
 import com.sarthi.app.voice.VoiceUiState
 
+/**
+ * Minimal, focused Home tab:
+ * Orb, voice start/stop button, compact quick actions, and recent activity.
+ * Quotas, detailed setup, models, and tools live in their dedicated tabs.
+ */
 @Composable
 fun HomeScreen(
     hasSavedKey: Boolean,
     isAccessibilityEnabled: Boolean,
-    isNotificationAccessEnabled: Boolean,
-    callingPermissionsGranted: Boolean,
-    notificationsGranted: Boolean,
-    dailyRequestCount: Int,
-    dailyRequestBudget: Int,
-    quotaDashboard: com.sarthi.app.gemini.QuotaDashboardState = com.sarthi.app.gemini.QuotaDashboardState(),
-    onOpenAiStudioLimits: () -> Unit = {},
     voiceState: VoiceUiState,
-    taskInput: String,
-    userReplyInput: String,
     taskState: TaskUiState,
     latestResultCard: ResultCard?,
     pausedTask: PersistedTask?,
+    contentPadding: PaddingValues = PaddingValues(),
     onStartVoice: () -> Unit,
     onStopVoice: () -> Unit,
-    onTaskInputChanged: (String) -> Unit,
-    onUserReplyInputChanged: (String) -> Unit,
-    onRunTask: () -> Unit,
-    onStopTask: () -> Unit,
+    onOpenQuickCommand: () -> Unit,
+    onOpenChat: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenSettings: () -> Unit,
     onResumeTask: () -> Unit,
     onDiscardPausedTask: () -> Unit,
-    onSubmitReply: () -> Unit,
+    onStopTask: () -> Unit,
     onClearLog: () -> Unit,
-    onOpenChat: () -> Unit,
-    onOpenResearch: () -> Unit,
-    onOpenFiles: () -> Unit = {},
-    onOpenExtras: () -> Unit,
     onCopyResult: (String) -> Unit,
     onShareResult: (String) -> Unit,
     onOpenResultLink: (String) -> Unit,
     onRetryResult: (String) -> Unit,
     onDismissResult: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenHistory: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
-    onOpenNotificationAccessSettings: () -> Unit,
-    onRequestCallingPermissions: () -> Unit,
-    onRequestNotifications: () -> Unit,
 ) {
     val isActive = taskState.status == TaskStatus.RUNNING || taskState.status == TaskStatus.ASKING_USER
-    val logScrollState = rememberScrollState()
-    val missingSetup = !isAccessibilityEnabled || !notificationsGranted || !isNotificationAccessEnabled || !callingPermissionsGranted
-
-    LaunchedEffect(taskState.logs.size) {
-        logScrollState.animateScrollTo(logScrollState.maxValue)
-    }
+    val missingCoreSetup = !hasSavedKey || !isAccessibilityEnabled
+    val reducedMotion = rememberReducedMotion()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(contentPadding)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-            // 1. Sleek Top Header with animated NexTeraLogo
+        // 1. Minimal Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                NexTeraLogo(size = 36.dp, animated = !reducedMotion)
+                Column {
+                    Text(
+                        text = "NexTera",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                    val statusLabel = when {
+                        voiceState.connectionState == LiveConnectionState.CONNECTED -> "Voice connected"
+                        isActive -> "Running step ${taskState.currentStep}"
+                        hasSavedKey && isAccessibilityEnabled -> "Ready"
+                        else -> "Setup needed"
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        StatusDot(active = !missingCoreSetup, size = 6.dp)
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NexTeraColors.TextSecondary,
+                        )
+                    }
+                }
+            }
+            if (isActive) {
+                Button(
+                    onClick = onStopTask,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NexTeraColors.IndicatorRed,
+                        contentColor = Color.White,
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("STOP")
+                }
+            }
+        }
+
+        // 2. Compact missing-setup warning (links straight to Settings)
+        AnimatedVisibility(
+            visible = missingCoreSetup,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenSettings),
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF1A1010),
+                border = BorderStroke(1.dp, NexTeraColors.IndicatorRed.copy(alpha = 0.65f)),
             ) {
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    NexTeraLogo(size = 40.dp, animated = true)
-                    Column {
-                        Text(
-                            text = "NexTera",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                        )
-                        val subtitle = when {
-                            voiceState.connectionState == LiveConnectionState.CONNECTED -> "Voice connected"
-                            isActive -> "Running step ${taskState.currentStep}"
-                            hasSavedKey && isAccessibilityEnabled -> "Ready to assist"
-                            else -> "Finish setup below"
-                        }
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (hasSavedKey && isAccessibilityEnabled) {
-                                NexTeraColors.IndicatorGreen
-                            } else {
-                                NexTeraColors.TextSecondary
-                            },
-                        )
-                    }
-                }
-                GlassCard(
-                    cornerRadius = 10.dp,
-                    borderColor = NexTeraColors.BorderSubtle,
-                    onClick = onOpenSettings,
-                ) {
+                    StatusDot(active = false)
                     Text(
-                        text = "Settings",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = NexTeraColors.TextPrimary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        text = when {
+                            !hasSavedKey -> "Add your API key in Settings to start."
+                            else -> "Enable Accessibility in Settings for phone actions."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White,
+                        modifier = Modifier.weight(1f),
+                    )
+                    NexTeraLineIcon(
+                        iconRes = R.drawable.ic_line_chevron_right,
+                        tint = NexTeraColors.TextSecondary,
+                        size = 18.dp,
                     )
                 }
             }
+        }
 
-            // 2. Minimal Hero Voice Orb CTA
+        // 3. Hero Orb + Explicit Voice Start/Stop Button
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
             HeroVoiceOrb(
                 isRunning = voiceState.isRunning,
                 enabled = hasSavedKey,
+                reducedMotion = reducedMotion,
                 onClick = if (voiceState.isRunning) onStopVoice else onStartVoice,
             )
+            Button(
+                onClick = if (voiceState.isRunning) onStopVoice else onStartVoice,
+                enabled = hasSavedKey,
+                colors = if (voiceState.isRunning) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = NexTeraColors.IndicatorRed,
+                        contentColor = Color.White,
+                    )
+                } else {
+                    ButtonDefaults.buttonColors(
+                        containerColor = Color.White,
+                        contentColor = Color.Black,
+                    )
+                },
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.heightIn(min = 50.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    NexTeraLineIcon(
+                        iconRes = if (voiceState.isRunning) R.drawable.ic_line_stop else R.drawable.ic_line_mic,
+                        tint = if (voiceState.isRunning) Color.White else Color.Black,
+                        size = 18.dp,
+                    )
+                    Text(
+                        text = if (voiceState.isRunning) "Stop Voice" else "Start Voice",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
 
-            // 3. Compact Status & Quota Meter Strip (green/red dot indicators only)
+        // 4. Quick Actions (Ask, Run task, Files)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionHeaderText("Quick actions")
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                GlassCard(
+                QuickActionTile(
+                    iconRes = R.drawable.ic_line_chat,
+                    label = "Ask",
+                    onClick = onOpenChat,
                     modifier = Modifier.weight(1f),
-                    borderColor = NexTeraColors.BorderSubtle,
-                    onClick = onOpenSettings,
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("API Key", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextSecondary)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            StatusDot(active = hasSavedKey)
-                            Text(
-                                if (hasSavedKey) "Ready" else "Not set",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = NexTeraColors.TextPrimary,
-                            )
-                        }
-                    }
-                }
-                GlassCard(
+                )
+                QuickActionTile(
+                    iconRes = R.drawable.ic_line_play,
+                    label = if (taskState.status == TaskStatus.ASKING_USER) "Reply" else "Run task",
+                    onClick = onOpenQuickCommand,
                     modifier = Modifier.weight(1f),
-                    borderColor = NexTeraColors.BorderSubtle,
-                    onClick = onOpenAccessibilitySettings,
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Access", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextSecondary)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            StatusDot(active = isAccessibilityEnabled)
-                            Text(
-                                if (isAccessibilityEnabled) "ON" else "OFF",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = NexTeraColors.TextPrimary,
-                            )
-                        }
-                    }
-                }
-                GlassCard(
-                    modifier = Modifier.weight(1.1f),
-                    borderColor = NexTeraColors.BorderSubtle,
-                    onClick = onOpenExtras,
-                ) {
-                    val quotaRatio = if (dailyRequestBudget > 0) {
-                        (dailyRequestCount.toFloat() / dailyRequestBudget.toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text("Quota", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextSecondary)
-                        Text(
-                            "$dailyRequestCount/$dailyRequestBudget",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = NexTeraColors.TextPrimary,
-                        )
-                        LinearProgressIndicator(
-                            progress = { quotaRatio },
-                            color = if (quotaRatio >= 0.85f) NexTeraColors.IndicatorRed else Color.White,
-                            trackColor = Color(0xFF262626),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(4.dp)),
-                        )
-                    }
-                }
-            }
-
-            // 3b. Live Quota Breakdown Card (honest local tracking + AI Studio real limits link)
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                borderColor = NexTeraColors.BorderSubtle,
-                onClick = onOpenAiStudioLimits,
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Quotas & API health", style = MaterialTheme.typography.titleSmall, color = NexTeraColors.TextPrimary)
-                        Text("AI Studio limits →", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextSecondary)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Text", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextMuted)
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                StatusDot(active = quotaDashboard.text.isHealthy)
-                                Text("${quotaDashboard.text.usedToday} • ${quotaDashboard.text.statusLabel}", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextPrimary)
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Actions", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextMuted)
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                StatusDot(active = quotaDashboard.action.isHealthy)
-                                Text("${quotaDashboard.action.usedToday} • ${quotaDashboard.action.statusLabel}", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextPrimary)
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Images", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextMuted)
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                StatusDot(active = quotaDashboard.image.isHealthy)
-                                Text("${quotaDashboard.image.usedToday} • ${quotaDashboard.image.statusLabel}", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextPrimary)
-                            }
-                        }
-                    }
-                    quotaDashboard.latestError?.let { err ->
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NexTeraColors.IndicatorRed,
-                        )
-                    }
-                    Text(
-                        text = "Gemini does not expose exact remaining RPM/RPD via REST; counters track today's usage and real HTTP status. Tap to view live limits in Google AI Studio.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = NexTeraColors.TextMuted,
-                    )
-                }
-            }
-
-            // 4. Clean 2x2 Feature Hub Grid (monochrome white outlines)
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    HubTile(
-                        symbol = "C",
-                        title = "Chat",
-                        subtitle = "Voice & text",
-                        onClick = onOpenChat,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HubTile(
-                        symbol = "R",
-                        title = "Research",
-                        subtitle = "Deep web",
-                        onClick = onOpenResearch,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    HubTile(
-                        symbol = "E",
-                        title = "Extras",
-                        subtitle = "Routines & alarms",
-                        onClick = onOpenExtras,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HubTile(
-                        symbol = "H",
-                        title = "History",
-                        subtitle = "Tasks & cards",
-                        onClick = onOpenHistory,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                HubTile(
-                    symbol = "F",
-                    title = "Files",
-                    subtitle = "Local search • PDF / DOCX / TXT • consent-gated",
+                )
+                QuickActionTile(
+                    iconRes = R.drawable.ic_line_files,
+                    label = "Files",
                     onClick = onOpenFiles,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                 )
             }
+        }
 
-            // 5. Compact Setup Permissions Card (only shown when something still needs enabling)
-            AnimatedVisibility(
-                visible = missingSetup,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
-                GlassCard(
+        // 5. Paused Task Banner (only when a task is paused)
+        AnimatedVisibility(
+            visible = pausedTask != null && !isActive,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            pausedTask?.let { paused ->
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    borderColor = NexTeraColors.BorderStrong,
+                    shape = RoundedCornerShape(16.dp),
+                    color = NexTeraColors.SurfaceCard,
+                    border = BorderStroke(1.dp, NexTeraColors.BorderStrong),
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -393,400 +298,224 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            StatusDot(active = false)
+                            StatusDot(active = true)
                             Text(
-                                "Permissions setup",
+                                "Paused task",
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = NexTeraColors.TextPrimary,
+                                color = Color.White,
                             )
                         }
-                        if (!isAccessibilityEnabled) {
-                            Button(onClick = onOpenAccessibilitySettings, modifier = Modifier.fillMaxWidth()) {
-                                Text("Enable Accessibility Service")
-                            }
-                        }
-                        if (!notificationsGranted) {
-                            OutlinedButton(onClick = onRequestNotifications, modifier = Modifier.fillMaxWidth()) {
-                                Text("Enable Notifications (STOP & Reminders)")
-                            }
-                        }
-                        if (!isNotificationAccessEnabled) {
-                            OutlinedButton(onClick = onOpenNotificationAccessSettings, modifier = Modifier.fillMaxWidth()) {
-                                Text("Enable Notification Access")
-                            }
-                        }
-                        if (!callingPermissionsGranted) {
-                            OutlinedButton(onClick = onRequestCallingPermissions, modifier = Modifier.fillMaxWidth()) {
-                                Text("Enable Calling (Contacts & Phone)")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 6. Paused task banner
-            AnimatedVisibility(
-                visible = pausedTask != null && !isActive,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
-                pausedTask?.let { paused ->
-                    GlassCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        borderColor = NexTeraColors.BorderStrong,
-                        backgroundColor = NexTeraColors.SurfaceCard,
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                StatusDot(active = true)
-                                Text("Paused task ready", style = MaterialTheme.typography.titleSmall, color = NexTeraColors.TextPrimary)
-                            }
-                            Text(paused.goal, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = NexTeraColors.TextPrimary)
-                            paused.pauseReason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = NexTeraColors.TextSecondary) }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Button(
-                                    onClick = onResumeTask,
-                                    enabled = hasSavedKey && isAccessibilityEnabled,
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("Resume") }
-                                OutlinedButton(
-                                    onClick = onDiscardPausedTask,
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("Discard") }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 7. Quick Task Command Card
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                borderColor = NexTeraColors.BorderSubtle,
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Quick command", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = NexTeraColors.TextPrimary)
                         Text(
-                            "Step ${taskState.currentStep}/30 • ${taskState.status.name}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NexTeraColors.TextSecondary,
+                            paused.goal,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
                         )
-                    }
-                    OutlinedTextField(
-                        value = taskInput,
-                        onValueChange = onTaskInputChanged,
-                        placeholder = { Text("e.g., open YouTube, search weather…", color = NexTeraColors.TextMuted) },
-                        enabled = !isActive,
-                        maxLines = 2,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = Color.White,
-                            unfocusedBorderColor = Color(0xFF3A3A3A),
-                            cursorColor = Color.White,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Button(
-                            onClick = onRunTask,
-                            enabled = !isActive && hasSavedKey && isAccessibilityEnabled && taskInput.isNotBlank(),
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Run task") }
-                        if (isActive) {
-                            Button(
-                                onClick = onStopTask,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = NexTeraColors.IndicatorRed,
-                                    contentColor = Color.White,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            ) { Text("STOP") }
+                        paused.pauseReason?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = NexTeraColors.TextSecondary)
                         }
-                    }
-                }
-            }
-
-            // 8. Ask-user prompt
-            AnimatedVisibility(visible = taskState.status == TaskStatus.ASKING_USER && taskState.pendingQuestion != null) {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    borderColor = NexTeraColors.BorderStrong,
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("NexTera asks:", style = MaterialTheme.typography.titleSmall, color = NexTeraColors.TextPrimary)
-                        Text(taskState.pendingQuestion.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = NexTeraColors.TextSecondary)
-                        OutlinedTextField(
-                            value = userReplyInput,
-                            onValueChange = onUserReplyInputChanged,
-                            placeholder = { Text("Type your answer…") },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                                focusedBorderColor = Color.White,
-                                unfocusedBorderColor = Color(0xFF3A3A3A),
-                                cursorColor = Color.White,
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Button(onClick = onSubmitReply, enabled = userReplyInput.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-                            Text("Reply")
-                        }
-                    }
-                }
-            }
-
-            // 9. Latest Result Card
-            AnimatedVisibility(
-                visible = latestResultCard != null,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
-                latestResultCard?.let { card ->
-                    ResultCardView(
-                        card = card,
-                        onCopy = onCopyResult,
-                        onShare = onShareResult,
-                        onOpenLink = onOpenResultLink,
-                        onRetry = onRetryResult,
-                        onDismiss = onDismissResult,
-                    )
-                }
-            }
-
-            // 10. Live step log (compact monochrome)
-            AnimatedVisibility(visible = taskState.logs.isNotEmpty()) {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(14.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Live activity", style = MaterialTheme.typography.titleSmall, color = NexTeraColors.TextPrimary)
-                            if (!isActive) {
-                                TextButton(onClick = onClearLog) { Text("Clear", color = NexTeraColors.TextSecondary) }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 220.dp)
-                                .verticalScroll(logScrollState),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            for (entry in taskState.logs) {
-                                val prefix = if (entry.step > 0) "[${entry.step}] " else ""
-                                val color = when (entry.kind) {
-                                    StepLogKind.ERROR, StepLogKind.SAFETY -> NexTeraColors.IndicatorRed
-                                    StepLogKind.DONE -> NexTeraColors.IndicatorGreen
-                                    else -> NexTeraColors.TextSecondary
-                                }
-                                Text(
-                                    text = "$prefix${entry.message}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = color,
-                                )
-                            }
+                            Button(
+                                onClick = onResumeTask,
+                                enabled = hasSavedKey && isAccessibilityEnabled,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                            ) { Text("Resume") }
+                            OutlinedButton(
+                                onClick = onDiscardPausedTask,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                            ) { Text("Discard") }
                         }
                     }
                 }
             }
         }
-    }
 
-@Composable
-private fun StatusDot(active: Boolean) {
-    Box(
-        modifier = Modifier
-            .size(8.dp)
-            .clip(CircleShape)
-            .background(if (active) NexTeraColors.IndicatorGreen else NexTeraColors.IndicatorRed),
-    )
+        // 6. Recent Activity (latest result card + compact log tail)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SectionHeaderText("Recent activity")
+                TextButton(
+                    onClick = onOpenHistory,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("View all", color = NexTeraColors.TextSecondary)
+                }
+            }
+
+            latestResultCard?.let { card ->
+                ResultCardView(
+                    card = card,
+                    onCopy = onCopyResult,
+                    onShare = onShareResult,
+                    onOpenLink = onOpenResultLink,
+                    onRetry = onRetryResult,
+                    onDismiss = onDismissResult,
+                )
+            }
+
+            if (taskState.logs.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = NexTeraColors.SurfaceCard,
+                    border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Latest steps",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                            )
+                            if (!isActive) {
+                                TextButton(
+                                    onClick = onClearLog,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("Clear", color = NexTeraColors.TextSecondary)
+                                }
+                            }
+                        }
+                        for (entry in taskState.logs.takeLast(5)) {
+                            val prefix = if (entry.step > 0) "[${entry.step}] " else ""
+                            val color = when (entry.kind) {
+                                StepLogKind.ERROR, StepLogKind.SAFETY -> NexTeraColors.IndicatorRed
+                                StepLogKind.DONE -> NexTeraColors.IndicatorGreen
+                                else -> NexTeraColors.TextSecondary
+                            }
+                            Text(
+                                text = "$prefix${entry.message}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = color,
+                            )
+                        }
+                    }
+                }
+            } else if (latestResultCard == null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = NexTeraColors.SurfaceCard,
+                    border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+                ) {
+                    Text(
+                        text = "No recent activity yet. Start Voice or tap Run task to begin.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NexTeraColors.TextSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun HeroVoiceOrb(
     isRunning: Boolean,
     enabled: Boolean,
+    reducedMotion: Boolean,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.94f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+        targetValue = if (pressed && enabled) 0.95f else 1f,
+        animationSpec = if (reducedMotion) tween(0) else spring(
+            stiffness = Spring.StiffnessMediumLow,
+            dampingRatio = Spring.DampingRatioNoBouncy,
+        ),
         label = "orbPress",
     )
-    val infinite = rememberInfiniteTransition(label = "heroOrb")
-    val ring1 by infinite.animateFloat(
-        initialValue = 0.76f,
-        targetValue = 1.02f,
-        animationSpec = infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "ring1",
-    )
-    val ring2 by infinite.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 0.80f,
-        animationSpec = infiniteRepeatable(tween(2100, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "ring2",
-    )
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(164.dp)
-                .scale(pressScale)
-                .clickable(
-                    enabled = enabled,
-                    interactionSource = interactionSource,
-                    indication = null,
-                    onClick = onClick,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val c = Offset(size.width / 2f, size.height / 2f)
-                val baseR = size.minDimension / 2f
-                val ringColor = if (isRunning) NexTeraColors.IndicatorRed else Color.White
-
-                drawCircle(
-                    color = ringColor.copy(alpha = if (enabled) 0.16f else 0.08f),
-                    radius = baseR * ring1,
-                    center = c,
-                    style = Stroke(width = 1.2.dp.toPx()),
-                )
-                drawCircle(
-                    color = ringColor.copy(alpha = if (enabled) 0.28f else 0.12f),
-                    radius = baseR * ring2,
-                    center = c,
-                    style = Stroke(width = 1.2.dp.toPx()),
-                )
-            }
-            Surface(
-                modifier = Modifier.size(102.dp),
-                shape = CircleShape,
-                color = Color(0xEE080808),
-                border = androidx.compose.foundation.BorderStroke(
-                    width = 1.5.dp,
-                    color = when {
-                        isRunning -> NexTeraColors.IndicatorRed
-                        enabled -> Color.White.copy(alpha = 0.85f)
-                        else -> Color.White.copy(alpha = 0.22f)
-                    },
-                ),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        StatusDot(active = isRunning || enabled)
-                        Text(
-                            text = if (isRunning) "STOP" else "VOICE",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (enabled) Color.White else NexTeraColors.TextMuted,
-                            letterSpacing = 1.4.sp,
-                        )
-                    }
-                }
-            }
-        }
-        Text(
-            text = if (enabled) {
-                "Tap to start or stop live voice"
-            } else {
-                "Add your Gemini API key in Settings to begin"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = NexTeraColors.TextSecondary,
-            textAlign = TextAlign.Center,
+    val ring1: Float
+    val ring2: Float
+    if (reducedMotion) {
+        ring1 = 0.88f
+        ring2 = 0.74f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "heroOrb")
+        val r1 by infinite.animateFloat(
+            initialValue = 0.78f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "ring1",
         )
+        val r2 by infinite.animateFloat(
+            initialValue = 0.92f,
+            targetValue = 0.76f,
+            animationSpec = infiniteRepeatable(tween(2100, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "ring2",
+        )
+        ring1 = r1
+        ring2 = r2
     }
-}
 
-@Composable
-private fun HubTile(
-    symbol: String,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    GlassCard(
-        modifier = modifier,
-        borderColor = NexTeraColors.BorderSubtle,
-        backgroundColor = NexTeraColors.SurfaceCard,
-        cornerRadius = 14.dp,
-        onClick = onClick,
+    Box(
+        modifier = Modifier
+            .size(168.dp)
+            .scale(pressScale)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val c = Offset(size.width / 2f, size.height / 2f)
+            val baseR = size.minDimension / 2f
+            val ringColor = if (isRunning) NexTeraColors.IndicatorRed else Color.White
+            drawCircle(
+                color = ringColor.copy(alpha = if (enabled) 0.16f else 0.08f),
+                radius = baseR * ring1,
+                center = c,
+                style = Stroke(width = 1.2.dp.toPx()),
+            )
+            drawCircle(
+                color = ringColor.copy(alpha = if (enabled) 0.28f else 0.12f),
+                radius = baseR * ring2,
+                center = c,
+                style = Stroke(width = 1.2.dp.toPx()),
+            )
+        }
+        Surface(
+            modifier = Modifier.size(104.dp),
+            shape = CircleShape,
+            color = Color(0xCC0C0C0F),
+            border = BorderStroke(
+                width = 1.5.dp,
+                color = when {
+                    isRunning -> NexTeraColors.IndicatorRed
+                    enabled -> Color.White.copy(alpha = 0.85f)
+                    else -> Color.White.copy(alpha = 0.25f)
+                },
+            ),
         ) {
-            Surface(
-                modifier = Modifier.size(36.dp),
-                shape = RoundedCornerShape(10.dp),
-                color = Color(0xFF121212),
-                border = androidx.compose.foundation.BorderStroke(1.dp, NexTeraColors.BorderSubtle),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = symbol,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                    )
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
-                    color = NexTeraColors.TextPrimary,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NexTeraColors.TextSecondary,
-                )
+            Box(contentAlignment = Alignment.Center) {
+                NexTeraLogo(size = 48.dp, animated = !reducedMotion && isRunning)
             }
         }
     }

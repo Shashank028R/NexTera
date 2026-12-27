@@ -34,12 +34,19 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+enum class ExtrasSection {
+    ALL,
+    ROUTINES,
+    REMINDERS,
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExtrasScreen(
     uiState: ExtrasUiState,
     dailyRequestCount: Int,
     dailyBudget: Int,
+    section: ExtrasSection = ExtrasSection.ALL,
     onBudgetInputChanged: (String) -> Unit,
     onSaveBudget: () -> Unit,
     onSummarizeNotifications: () -> Unit,
@@ -67,7 +74,15 @@ fun ExtrasScreen(
                     containerColor = Color(0xBB000000),
                     scrolledContainerColor = Color(0xEE000000),
                 ),
-                title = { Text("Extras") },
+                title = {
+                    Text(
+                        when (section) {
+                            ExtrasSection.ROUTINES -> "Routines"
+                            ExtrasSection.REMINDERS -> "Reminders"
+                            ExtrasSection.ALL -> "Extras"
+                        },
+                    )
+                },
                 navigationIcon = { TextButton(onClick = onBack) { Text("Back") } },
             )
         },
@@ -90,7 +105,8 @@ fun ExtrasScreen(
                 }
             }
 
-            // 1. Quota meter
+            // 1. Quota meter (shown when viewing ALL)
+            if (section == ExtrasSection.ALL) {
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -124,8 +140,10 @@ fun ExtrasScreen(
                     }
                 }
             }
+            }
 
             // 2. One-tap notification summary (excludes OTPs & banking)
+            if (section == ExtrasSection.ALL || section == ExtrasSection.ROUTINES) {
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -206,8 +224,10 @@ fun ExtrasScreen(
                     }
                 }
             }
+            }
 
             // 4. Reminders & scheduled tasks
+            if (section == ExtrasSection.ALL || section == ExtrasSection.REMINDERS) {
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -271,6 +291,7 @@ fun ExtrasScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
