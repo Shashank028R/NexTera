@@ -80,6 +80,8 @@ fun HomeScreen(
     notificationsGranted: Boolean,
     dailyRequestCount: Int,
     dailyRequestBudget: Int,
+    quotaDashboard: com.sarthi.app.gemini.QuotaDashboardState = com.sarthi.app.gemini.QuotaDashboardState(),
+    onOpenAiStudioLimits: () -> Unit = {},
     voiceState: VoiceUiState,
     taskInput: String,
     userReplyInput: String,
@@ -98,6 +100,7 @@ fun HomeScreen(
     onClearLog: () -> Unit,
     onOpenChat: () -> Unit,
     onOpenResearch: () -> Unit,
+    onOpenFiles: () -> Unit = {},
     onOpenExtras: () -> Unit,
     onCopyResult: (String) -> Unit,
     onShareResult: (String) -> Unit,
@@ -264,6 +267,65 @@ fun HomeScreen(
                 }
             }
 
+            // 3b. Live Quota Breakdown Card (honest local tracking + AI Studio real limits link)
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                borderColor = NexTeraColors.BorderSubtle,
+                onClick = onOpenAiStudioLimits,
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Quotas & API health", style = MaterialTheme.typography.titleSmall, color = NexTeraColors.TextPrimary)
+                        Text("AI Studio limits →", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextSecondary)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Text", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextMuted)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                StatusDot(active = quotaDashboard.text.isHealthy)
+                                Text("${quotaDashboard.text.usedToday} • ${quotaDashboard.text.statusLabel}", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextPrimary)
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Actions", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextMuted)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                StatusDot(active = quotaDashboard.action.isHealthy)
+                                Text("${quotaDashboard.action.usedToday} • ${quotaDashboard.action.statusLabel}", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextPrimary)
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Images", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextMuted)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                StatusDot(active = quotaDashboard.image.isHealthy)
+                                Text("${quotaDashboard.image.usedToday} • ${quotaDashboard.image.statusLabel}", style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextPrimary)
+                            }
+                        }
+                    }
+                    quotaDashboard.latestError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NexTeraColors.IndicatorRed,
+                        )
+                    }
+                    Text(
+                        text = "Gemini does not expose exact remaining RPM/RPD via REST; counters track today's usage and real HTTP status. Tap to view live limits in Google AI Studio.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NexTeraColors.TextMuted,
+                    )
+                }
+            }
+
             // 4. Clean 2x2 Feature Hub Grid (monochrome white outlines)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -304,6 +366,13 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
+                HubTile(
+                    symbol = "F",
+                    title = "Files",
+                    subtitle = "Local search • PDF / DOCX / TXT • consent-gated",
+                    onClick = onOpenFiles,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             // 5. Compact Setup Permissions Card (only shown when something still needs enabling)

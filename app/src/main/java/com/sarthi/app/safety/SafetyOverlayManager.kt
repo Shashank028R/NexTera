@@ -1,8 +1,11 @@
 ﻿package com.sarthi.app.safety
 
 import android.Manifest
+import android.animation.LayoutTransition
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,7 +13,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.widget.ImageView
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
@@ -83,27 +88,38 @@ class SafetyOverlayManager(
     private var screenShareBtn: TextView? = null
     private var muteBtn: TextView? = null
     private var barStatusText: TextView? = null
+    private var barStatusDot: View? = null
+    private var barTopChip: TextView? = null
+    private var barCollapseChip: TextView? = null
+    private var barCaptionCard: LinearLayout? = null
     private var barCaptionText: TextView? = null
+    private var barWaveform: VoiceWaveformView? = null
     private var collapseBtn: TextView? = null
     private var collapsedBubble: LinearLayout? = null
     private var collapsedBubbleBg: GradientDrawable? = null
     private var collapsedBubbleDot: View? = null
+    private var collapsedWaveform: VoiceWaveformView? = null
     private var collapsedBubbleParams: WindowManager.LayoutParams? = null
     private var dismissTargetView: TextView? = null
     private var lastBubbleX: Int = -1
     private var lastBubbleY: Int = -1
     private var isBarCollapsed: Boolean = false
     private var isBarVisible: Boolean = false
+    private var isCaptionDismissed: Boolean = false
     private var lastScreenSharing: Boolean = false
     private var lastMuted: Boolean = false
     private var lastStatus: String? = null
     private var lastCaption: String? = null
+    private var lastAudioLevel: Float = 0f
     private var lastAnimating: Boolean = false
     private var controlCallbacks: OverlayControlCallbacks? = null
 
     private var activeConfirmBadgeUpdater: ((String, Long) -> Unit)? = null
     private var confirmCardView: View? = null
     private var searchBubbleView: View? = null
+    private var generatedImageBubbleView: View? = null
+    private var lastGeneratedImageFile: java.io.File? = null
+    private var lastGeneratedImagePrompt: String? = null
     private var highlightView: View? = null
     private var highlightDismissRunnable: Runnable? = null
     private var activeConfirmDeferred: CompletableDeferred<Boolean>? = null
@@ -116,6 +132,7 @@ class SafetyOverlayManager(
             activeConfirmDeferred?.complete(false)
             dismissConfirmCardInternal()
             dismissSearchBubbleInternal()
+            dismissGeneratedImageBubbleInternal(clearSaved = true)
             dismissHighlightInternal()
             Toast.makeText(context, "NexTera stopped", Toast.LENGTH_SHORT).show()
         }
@@ -153,8 +170,12 @@ class SafetyOverlayManager(
             isBarVisible = visible
             lastScreenSharing = isScreenSharing
             lastMuted = isMuted
+            val cleanCaption = captionText?.trim()?.takeIf { it.isNotEmpty() }?.take(360)
+            if (cleanCaption != null && cleanCaption != lastCaption) {
+                isCaptionDismissed = false
+            }
             lastStatus = statusText
-            lastCaption = captionText?.trim()?.takeIf { it.isNotEmpty() }?.take(110)
+            lastCaption = cleanCaption
             lastAnimating = isAnimating
             if (visible) {
                 removeViewSafely(pillContainer)
@@ -220,6 +241,15 @@ class SafetyOverlayManager(
         }
     }
 
+    fun updateVoiceAudioLevel(level: Float) {
+        lastAudioLevel = level.coerceIn(0f, 1f)
+        mainHandler.post {
+            val active = lastAnimating && !lastMuted
+            barWaveform?.updateState(lastAudioLevel, active, lastMuted)
+            collapsedWaveform?.updateState(lastAudioLevel, active, lastMuted)
+        }
+    }
+
     private fun hideExpandedPanelOnly() {
         stopGlowAnimation()
         removeViewSafely(bottomBarContainer)
@@ -228,7 +258,12 @@ class SafetyOverlayManager(
         screenShareBtn = null
         muteBtn = null
         barStatusText = null
+        barStatusDot = null
+        barTopChip = null
+        barCollapseChip = null
+        barCaptionCard = null
         barCaptionText = null
+        barWaveform = null
         collapseBtn = null
     }
 
@@ -241,6 +276,7 @@ class SafetyOverlayManager(
         collapsedBubble = null
         collapsedBubbleBg = null
         collapsedBubbleDot = null
+        collapsedWaveform = null
         collapsedBubbleParams = null
         hideDismissTargetInternal()
     }
@@ -541,6 +577,131 @@ class SafetyOverlayManager(
         }
     }
 
+    fun showGeneratedImageBubble(imageFile: java.io.File, prompt: String) {
+        mainHandler.post {
+            lastGeneratedImageFile = imageFile
+            lastGeneratedImagePrompt = prompt
+            dismissGeneratedImageBubbleInternal(clearSaved = false)
+            val bmp = runCatching {
+                if (imageFile.exists()) BitmapFactory.decodeFile(imageFile.absolutePath) else null
+            }.getOrNull() ?: return@post
+            val dm = context.resources.displayMetrics
+            val maxW = (dm.widthPixels - dp(32)).coerceAtLeast(dp(260))
+
+            val header = TextView(context).apply {
+                text = "Generated Image"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                paint.isFakeBoldText = true
+                setPadding(0, 0, 0, dp(8))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+
+            val imgView = ImageView(context).apply {
+                setImageBitmap(bmp)
+                adjustViewBounds = true
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    (dm.heightPixels * 0.36f).toInt(),
+                ).apply {
+                    bottomMargin = dp(8)
+                }
+            }
+
+            val label = TextView(context).apply {
+                text = prompt
+                setTextColor(Color.parseColor("#A1A1AA"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                maxLines = 2
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+
+            lateinit var downloadBtn: TextView
+            downloadBtn = makeMiniIconText("Download") {
+                val ok = com.sarthi.app.gemini.NanoBananaImageClient.saveToGallery(context, imageFile)
+                if (ok) {
+                    downloadBtn.text = "✓ Downloaded"
+                    downloadBtn.setTextColor(Color.parseColor("#22C55E"))
+                }
+                Toast.makeText(
+                    context,
+                    if (ok) "Saved to Pictures/NexTera" else "Could not save image",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+            val modifyBtn = makeMiniIconText("Modify") {
+                controlCallbacks?.onOpenKeyboard?.invoke()
+            }
+            val closeBtn = makeMiniIconText("Close") {
+                dismissGeneratedImageBubbleInternal(clearSaved = true)
+            }
+            val footer = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                setPadding(0, dp(10), 0, 0)
+                addView(downloadBtn)
+                addView(makeSpacer(dp(6)))
+                addView(modifyBtn)
+                addView(makeSpacer(dp(6)))
+                addView(closeBtn)
+            }
+
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(14), dp(16), dp(12))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(22).toFloat()
+                    setColor(Color.parseColor("#F50A0A0A"))
+                    setStroke(dp(1), Color.parseColor("#66FFFFFF"))
+                }
+                elevation = dp(16).toFloat()
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                addView(header)
+                addView(imgView)
+                addView(label)
+                addView(footer)
+            }
+
+            val params = WindowManager.LayoutParams(
+                maxW,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                y = dp(156)
+            }
+
+            runCatching {
+                card.alpha = 0f
+                card.translationY = dp(20).toFloat()
+                windowManager.addView(card, params)
+                generatedImageBubbleView = card
+                card.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(240L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+            }.onFailure { error ->
+                Log.w(TAG, "Could not show generated image bubble: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun dismissGeneratedImageBubbleInternal(clearSaved: Boolean) {
+        removeViewSafely(generatedImageBubbleView)
+        generatedImageBubbleView = null
+        if (clearSaved) {
+            lastGeneratedImageFile = null
+            lastGeneratedImagePrompt = null
+        }
+    }
+
     fun dismissSearchBubble() {
         mainHandler.post { dismissSearchBubbleInternal() }
     }
@@ -556,6 +717,7 @@ class SafetyOverlayManager(
             stopGlowAnimation()
             dismissHighlightInternal()
             dismissSearchBubbleInternal()
+            dismissGeneratedImageBubbleInternal(clearSaved = true)
             readoutSpeaker.shutdown()
             approvalController.cancelActive()
             activeConfirmDeferred?.complete(false)
@@ -750,6 +912,60 @@ class SafetyOverlayManager(
         return result
     }
 
+    private fun collapseToOrbAnimated() {
+        val panel = bottomBarContainer
+        isBarCollapsed = true
+        dismissGeneratedImageBubbleInternal(clearSaved = false)
+        if (panel != null && panel.isAttachedToWindow) {
+            panel.animate()
+                .alpha(0f)
+                .scaleX(0.75f)
+                .scaleY(0.75f)
+                .translationY(dp(24).toFloat())
+                .setDuration(150L)
+                .setInterpolator(DecelerateInterpolator())
+                .withEndAction {
+                    hideExpandedPanelOnly()
+                    if (isBarVisible && isBarCollapsed) {
+                        showOrUpdateCollapsedBubbleInternal()
+                    }
+                }
+                .start()
+        } else {
+            hideExpandedPanelOnly()
+            showOrUpdateCollapsedBubbleInternal()
+        }
+    }
+
+    private fun expandFromOrbAnimated() {
+        val bubble = collapsedBubble
+        isBarCollapsed = false
+        if (bubble != null && bubble.isAttachedToWindow) {
+            stopPulseAnimation()
+            stopGlowAnimation()
+            bubble.animate()
+                .alpha(0f)
+                .scaleX(0.65f)
+                .scaleY(0.65f)
+                .setDuration(120L)
+                .withEndAction {
+                    hideCollapsedBubbleInternal()
+                    if (isBarVisible && !isBarCollapsed) {
+                        showOrUpdateBottomBarInternal()
+                        val savedImg = lastGeneratedImageFile
+                        val savedPrompt = lastGeneratedImagePrompt
+                        if (savedImg != null && savedPrompt != null && generatedImageBubbleView == null) {
+                            showGeneratedImageBubble(savedImg, savedPrompt)
+                        }
+                    }
+                }
+                .start()
+        } else {
+            hideCollapsedBubbleInternal()
+            showOrUpdateBottomBarInternal()
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun showOrUpdateCollapsedBubbleInternal() {
         val dm = context.resources.displayMetrics
@@ -757,24 +973,25 @@ class SafetyOverlayManager(
         if (collapsedBubble == null) {
             val bg = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#EB0B1222"))
-                setStroke(dp(2), if (lastMuted) Color.parseColor("#8A3A3A") else Color.parseColor("#00B4D8"))
+                setColor(Color.parseColor("#F0000000"))
+                setStroke(dp(1), if (lastMuted) Color.parseColor("#EF4444") else Color.parseColor("#80FFFFFF"))
             }
             collapsedBubbleBg = bg
 
-            val orbLabel = TextView(context).apply {
-                text = "✦"
-                setTextColor(Color.parseColor("#80E5FF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-                gravity = Gravity.CENTER
+            val wave = VoiceWaveformView(context, barCount = 3, barColor = Color.WHITE).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(22))
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
+            collapsedWaveform = wave
+
             val micDot = View(context).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(if (lastMuted) Color.parseColor("#EF5350") else Color.parseColor("#00E5A0"))
+                    setColor(if (lastMuted) Color.parseColor("#EF4444") else Color.parseColor("#22C55E"))
                 }
-                layoutParams = LinearLayout.LayoutParams(dp(9), dp(9))
+                layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
+                    topMargin = dp(2)
+                }
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             collapsedBubbleDot = micDot
@@ -783,9 +1000,9 @@ class SafetyOverlayManager(
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 background = bg
-                elevation = dp(10).toFloat()
+                elevation = dp(12).toFloat()
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                addView(orbLabel)
+                addView(wave)
                 addView(micDot)
             }
 
@@ -878,10 +1095,8 @@ class SafetyOverlayManager(
                                 animateBubbleSnapX(container, params, targetX)
                             }
                         } else {
-                            // Tap expands full bottom panel.
-                            isBarCollapsed = false
-                            hideCollapsedBubbleInternal()
-                            showOrUpdateBottomBarInternal()
+                            // Tap smoothly expands full bottom panel.
+                            expandFromOrbAnimated()
                         }
                         true
                     }
@@ -917,15 +1132,15 @@ class SafetyOverlayManager(
             shape = GradientDrawable.OVAL
             setColor(
                 when {
-                    lastMuted -> Color.parseColor("#EF5350")
-                    lastScreenSharing -> Color.parseColor("#00E5FF")
-                    else -> Color.parseColor("#00E5A0")
+                    lastMuted -> Color.parseColor("#EF4444")
+                    else -> Color.parseColor("#22C55E")
                 },
             )
         }
+        collapsedWaveform?.updateState(lastAudioLevel, lastAnimating && !lastMuted, lastMuted)
         val bg = collapsedBubbleBg
         if (bg != null) {
-            if (lastAnimating) {
+            if (lastAnimating && !lastMuted) {
                 startGlowAnimation(bg)
                 if (collapsedBubble?.scaleX == 1f) {
                     startPulseAnimation()
@@ -933,7 +1148,7 @@ class SafetyOverlayManager(
             } else {
                 stopGlowAnimation()
                 stopPulseAnimation()
-                bg.setStroke(dp(2), if (lastMuted) Color.parseColor("#8A3A3A") else Color.parseColor("#38507A"))
+                bg.setStroke(dp(1), if (lastMuted) Color.parseColor("#EF4444") else Color.parseColor("#55FFFFFF"))
             }
         }
     }
@@ -989,121 +1204,263 @@ class SafetyOverlayManager(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun showOrUpdateBottomBarInternal() {
+        val dm = context.resources.displayMetrics
         if (bottomBarContainer == null) {
-            val bg = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(26).toFloat()
-                setColor(Color.parseColor("#EE0B1020"))
-                setStroke(dp(2), Color.parseColor("#00B4D8"))
+            // Top chip row: "Share screen" on left + always-visible "Minimise" (collapse to orb) on right
+            val topChip = TextView(context).apply {
+                text = "↑  Share screen"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                gravity = Gravity.CENTER
+                setPadding(dp(15), dp(8), dp(15), dp(8))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(24).toFloat()
+                    setColor(Color.parseColor("#EB000000"))
+                    setStroke(dp(1), Color.parseColor("#38FFFFFF"))
+                }
+                elevation = dp(10).toFloat()
+                setOnClickListener {
+                    controlCallbacks?.onToggleScreenShare?.invoke()
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-            bottomBarBackground = bg
+            barTopChip = topChip
+
+            val collapseChip = TextView(context).apply {
+                text = "—  Orb"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                gravity = Gravity.CENTER
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(24).toFloat()
+                    setColor(Color.parseColor("#EB000000"))
+                    setStroke(dp(1), Color.parseColor("#55FFFFFF"))
+                }
+                elevation = dp(10).toFloat()
+                setOnClickListener {
+                    collapseToOrbAnimated()
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            barCollapseChip = collapseChip
+
+            val topChipsRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    (dm.widthPixels - dp(32)).coerceAtLeast(dp(260)),
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(8)
+                }
+                addView(topChip)
+                addView(
+                    View(context).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+                    },
+                )
+                addView(collapseChip)
+            }
+
+            // Auto-expanding monochrome transcript card above the bar (Screenshot 3 style)
+            val handle = View(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(2).toFloat()
+                    setColor(Color.parseColor("#55FFFFFF"))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(3)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(10)
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+
+            val caption = TextView(context).apply {
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setLineSpacing(dp(3).toFloat(), 1f)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            barCaptionText = caption
+
+            val captionScroll = ScrollView(context).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+                isVerticalScrollBarEnabled = false
+                addView(caption)
+            }
+
+            val statusDot = View(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#22C55E"))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+                    rightMargin = dp(7)
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            barStatusDot = statusDot
 
             val status = TextView(context).apply {
-                setTextColor(Color.parseColor("#80E5FF"))
+                setTextColor(Color.parseColor("#A1A1AA"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                paint.isFakeBoldText = true
                 maxLines = 1
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             barStatusText = status
 
-            val collapse = makeBarButton("▾") {
-                isBarCollapsed = true
-                hideExpandedPanelOnly()
-                showOrUpdateCollapsedBubbleInternal()
+            val copyBtn = makeMiniIconText("Copy") {
+                val txt = lastCaption ?: return@makeMiniIconText
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("NexTera", txt))
+                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
             }
-            collapseBtn = collapse
 
-            val topRow = LinearLayout(context).apply {
+            val hideCardBtn = makeMiniIconText("Hide") {
+                isCaptionDismissed = true
+                barCaptionCard?.animate()
+                    ?.alpha(0f)
+                    ?.translationY(dp(12).toFloat())
+                    ?.setDuration(180L)
+                    ?.withEndAction { barCaptionCard?.visibility = View.GONE }
+                    ?.start()
+            }
+
+            val cardFooter = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(10), 0, 0)
+                addView(statusDot)
                 addView(status)
-                addView(collapse)
+                addView(copyBtn)
+                addView(makeSpacer())
+                addView(hideCardBtn)
             }
 
-            val caption = TextView(context).apply {
-                setTextColor(Color.parseColor("#E3ECFF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                maxLines = 2
-                setPadding(0, dp(4), 0, dp(6))
+            val captionCard = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(18), dp(10), dp(18), dp(12))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(24).toFloat()
+                    setColor(Color.parseColor("#F00A0A0A"))
+                    setStroke(dp(1), Color.parseColor("#38FFFFFF"))
+                }
+                elevation = dp(12).toFloat()
                 visibility = View.GONE
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                layoutParams = LinearLayout.LayoutParams(
+                    (dm.widthPixels - dp(32)).coerceAtLeast(dp(260)),
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(10)
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                addView(handle)
+                addView(captionScroll)
+                addView(cardFooter)
             }
-            barCaptionText = caption
+            barCaptionCard = captionCard
 
-            val screenBtn = makeBarButton("📺 Share") {
+            // Central compact pill/orb row (Screenshot 2 layout — pure B&W circles flanking animated voice pill)
+            val keyboardBtn = makeCircleIconButton("+") {
+                controlCallbacks?.onOpenKeyboard?.invoke()
+            }
+
+            val screenBtn = makeCircleIconButton("↑") {
                 controlCallbacks?.onToggleScreenShare?.invoke()
             }
             screenShareBtn = screenBtn
 
-            val micBtn = makeBarButton("🎙 Mic") {
+            val pillBg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(28).toFloat()
+                setColor(Color.parseColor("#F2000000"))
+                setStroke(dp(1), Color.parseColor("#AAFFFFFF"))
+            }
+            bottomBarBackground = pillBg
+
+            val wave = VoiceWaveformView(context, barCount = 5, barColor = Color.WHITE).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(64), dp(30))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            barWaveform = wave
+
+            val centerVoiceOrb = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                background = pillBg
+                elevation = dp(12).toFloat()
+                layoutParams = LinearLayout.LayoutParams(dp(106), dp(54)).apply {
+                    leftMargin = dp(8)
+                    rightMargin = dp(8)
+                }
+                setOnClickListener {
+                    // Tap animated center orb to smoothly collapse to the floating edge orb.
+                    collapseToOrbAnimated()
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                addView(wave)
+            }
+            collapseBtn = null
+
+            val micBtn = makeCircleIconButton("M") {
                 controlCallbacks?.onToggleMute?.invoke()
             }
             muteBtn = micBtn
 
-            val keyboardBtn = makeBarButton("⌨") {
-                controlCallbacks?.onOpenKeyboard?.invoke()
-            }
-
-            val endBtn = makeBarButton("End") {
-                Log.i(TAG, "End clicked from bottom panel")
+            val stopBtn = makeCircleIconButton("×", borderHex = "#EF4444", textColorHex = "#EF4444") {
+                Log.i(TAG, "STOP clicked from bottom bar: stopping task and full voice session")
                 killSwitch.triggerStop()
                 controlCallbacks?.onStopAll?.invoke()
                 isBarVisible = false
                 isBarCollapsed = false
                 dismissSearchBubbleInternal()
+                dismissGeneratedImageBubbleInternal(clearSaved = true)
                 hideBottomBarInternal()
                 hidePillInternal()
             }
 
-            val stopBtn = TextView(context).apply {
-                text = "STOP"
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                paint.isFakeBoldText = true
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(20).toFloat()
-                    setColor(Color.parseColor("#D32F2F"))
-                }
-                setOnClickListener {
-                    Log.i(TAG, "STOP clicked from bottom bar: stopping task and full voice session")
-                    killSwitch.triggerStop()
-                    controlCallbacks?.onStopAll?.invoke()
-                    isBarVisible = false
-                    isBarCollapsed = false
-                    dismissSearchBubbleInternal()
-                    hideBottomBarInternal()
-                    hidePillInternal()
-                }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-
             val controlsRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(micBtn)
-                addView(makeSpacer())
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                }
                 addView(keyboardBtn)
-                addView(makeSpacer())
+                addView(makeSpacer(dp(8)))
                 addView(screenBtn)
-                addView(makeSpacer())
-                addView(endBtn)
-                addView(makeSpacer())
+                addView(centerVoiceOrb)
+                addView(micBtn)
+                addView(makeSpacer(dp(8)))
                 addView(stopBtn)
             }
 
             val panel = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                background = bg
-                elevation = dp(10).toFloat()
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutTransition = LayoutTransition().apply {
+                    setDuration(220L)
+                    enableTransitionType(LayoutTransition.APPEARING)
+                    enableTransitionType(LayoutTransition.DISAPPEARING)
+                    enableTransitionType(LayoutTransition.CHANGE_APPEARING)
+                    enableTransitionType(LayoutTransition.CHANGE_DISAPPEARING)
+                }
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                addView(topRow)
-                addView(caption)
+                addView(topChipsRow)
+                addView(captionCard)
                 addView(controlsRow)
             }
 
@@ -1116,84 +1473,142 @@ class SafetyOverlayManager(
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                y = dp(34) // Above gesture nav bar
+                y = dp(32)
             }
 
             runCatching {
-                panel.translationY = dp(24).toFloat()
+                panel.translationY = dp(28).toFloat()
                 panel.alpha = 0f
                 windowManager.addView(panel, params)
                 bottomBarContainer = panel
                 panel.animate()
                     .translationY(0f)
                     .alpha(1f)
-                    .setDuration(220L)
-                    .setInterpolator(DecelerateInterpolator())
+                    .setDuration(260L)
+                    .setInterpolator(OvershootInterpolator(0.9f))
                     .start()
             }.onFailure { error ->
                 Log.w(TAG, "Could not add voice bottom bar: ${error.javaClass.simpleName}")
             }
         }
 
+        // Update dynamic state cleanly
         screenShareBtn?.apply {
-            text = if (lastScreenSharing) "📺 Live" else "📺 Share"
+            text = "↑"
+            setTextColor(if (lastScreenSharing) Color.parseColor("#22C55E") else Color.WHITE)
             background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(20).toFloat()
-                setColor(
-                    if (lastScreenSharing) Color.parseColor("#007A99") else Color.parseColor("#1E2942"),
-                )
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#EE000000"))
+                setStroke(dp(1), Color.parseColor(if (lastScreenSharing) "#22C55E" else "#38FFFFFF"))
             }
         }
         muteBtn?.apply {
-            text = if (lastMuted) "🔇 Off" else "🎙 Mic"
+            text = if (lastMuted) "×" else "🎙"
+            setTextColor(if (lastMuted) Color.parseColor("#EF4444") else Color.WHITE)
             background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(20).toFloat()
-                setColor(
-                    if (lastMuted) Color.parseColor("#6D2C2C") else Color.parseColor("#1E2942"),
-                )
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#EE000000"))
+                setStroke(dp(1), Color.parseColor(if (lastMuted) "#EF4444" else "#38FFFFFF"))
             }
         }
-        barStatusText?.text = "✦ " + (lastStatus ?: if (lastScreenSharing) "Sharing" else if (lastMuted) "Muted" else "Listening")
+        barStatusDot?.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(if (lastMuted) Color.parseColor("#EF4444") else Color.parseColor("#22C55E"))
+        }
+        barStatusText?.text = lastStatus ?: if (lastScreenSharing) "Sharing screen" else if (lastMuted) "Muted" else "Listening"
+
         val cap = lastCaption
-        barCaptionText?.apply {
-            if (!cap.isNullOrBlank()) {
-                text = cap
-                visibility = View.VISIBLE
-            } else {
-                visibility = View.GONE
+        val shouldShowCard = !cap.isNullOrBlank() && !isCaptionDismissed
+        barTopChip?.apply {
+            text = if (lastScreenSharing) "●  Sharing screen" else "↑  Share screen"
+            setTextColor(if (lastScreenSharing) Color.parseColor("#22C55E") else Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(24).toFloat()
+                setColor(Color.parseColor("#EB000000"))
+                setStroke(dp(1), Color.parseColor(if (lastScreenSharing) "#22C55E" else "#38FFFFFF"))
+            }
+        }
+        barCollapseChip?.apply {
+            text = if (shouldShowCard) "—  Minimise" else "—  Orb"
+        }
+
+        barCaptionCard?.let { card ->
+            if (shouldShowCard) {
+                barCaptionText?.text = cap
+                if (card.visibility != View.VISIBLE) {
+                    card.alpha = 0f
+                    card.translationY = dp(16).toFloat()
+                    card.visibility = View.VISIBLE
+                    card.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .setDuration(240L)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                }
+            } else if (card.visibility == View.VISIBLE) {
+                card.visibility = View.GONE
             }
         }
 
+        barWaveform?.updateState(lastAudioLevel, lastAnimating && !lastMuted, lastMuted)
+
         val bg = bottomBarBackground
         if (bg != null) {
-            if (lastAnimating) {
+            if (lastAnimating && !lastMuted) {
                 startGlowAnimation(bg)
             } else {
                 stopGlowAnimation()
-                bg.setStroke(dp(2), if (lastMuted) Color.parseColor("#8A3A3A") else Color.parseColor("#38507A"))
+                bg.setStroke(dp(1), Color.parseColor(if (lastMuted) "#EF4444" else "#55FFFFFF"))
             }
         }
     }
 
-    private fun makeBarButton(label: String, onClick: () -> Unit): TextView = TextView(context).apply {
+    private fun makeCircleIconButton(
+        symbol: String,
+        borderHex: String = "#38FFFFFF",
+        textColorHex: String = "#FFFFFF",
+        onClick: () -> Unit,
+    ): TextView = TextView(context).apply {
+        text = symbol
+        setTextColor(Color.parseColor(textColorHex))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+        gravity = Gravity.CENTER
+        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#EE000000"))
+            setStroke(dp(1), Color.parseColor(borderHex))
+        }
+        elevation = dp(10).toFloat()
+        setOnClickListener {
+            animate().scaleX(0.9f).scaleY(0.9f).setDuration(70L).withEndAction {
+                animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
+            }.start()
+            onClick()
+        }
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun makeMiniIconText(label: String, onClick: () -> Unit): TextView = TextView(context).apply {
         text = label
         setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         gravity = Gravity.CENTER
-        setPadding(dp(11), dp(8), dp(11), dp(8))
+        setPadding(dp(10), dp(5), dp(10), dp(5))
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(20).toFloat()
-            setColor(Color.parseColor("#1E2942"))
+            cornerRadius = dp(14).toFloat()
+            setColor(Color.parseColor("#18181B"))
+            setStroke(dp(1), Color.parseColor("#33FFFFFF"))
         }
         setOnClickListener { onClick() }
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
-    private fun makeSpacer(): View = View(context).apply {
-        layoutParams = LinearLayout.LayoutParams(dp(6), 1)
+    private fun makeSpacer(widthPx: Int = dp(6)): View = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(widthPx, 1)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -1333,15 +1748,14 @@ class SafetyOverlayManager(
     private fun startGlowAnimation(bg: GradientDrawable) {
         if (glowAnimator?.isRunning == true) return
         val animator = ValueAnimator.ofArgb(
-            Color.parseColor("#00B4D8"),
-            Color.parseColor("#7C4DFF"),
-            Color.parseColor("#00E5A0"),
+            Color.parseColor("#55FFFFFF"),
+            Color.parseColor("#E6FFFFFF"),
         ).apply {
-            duration = 1800L
+            duration = 1400L
             repeatMode = ValueAnimator.REVERSE
             repeatCount = ValueAnimator.INFINITE
             addUpdateListener { va ->
-                bg.setStroke(dp(2), va.animatedValue as Int)
+                bg.setStroke(dp(1), va.animatedValue as Int)
             }
             start()
         }

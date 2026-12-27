@@ -19,7 +19,11 @@ import com.sarthi.app.data.ApiKeyStore
 import com.sarthi.app.data.KnowledgeFormatter
 import com.sarthi.app.data.KnowledgeStore
 import com.sarthi.app.gemini.GeminiRestClient
+import com.sarthi.app.gemini.ImageGenResult
+import com.sarthi.app.gemini.NanoBananaImageClient
+import com.sarthi.app.gemini.RequestCounter
 import com.sarthi.app.gemini.StreamChatEvent
+import com.sarthi.app.gemini.UnifiedImageGenerator
 import com.sarthi.app.safety.KillSwitchController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -316,6 +320,95 @@ class ChatViewModel(
                             dao.updateMessageText(modelMsgId, msg)
                             _uiState.update { it.copy(statusNotice = event.message) }
                         }
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isGenerating = false) }
+            }
+        }
+    }
+
+    /**
+     * Generates (or edits when a photo is attached) an image using Nano Banana (`gemini-nano-banana-2.1`)
+     * directly inside the active Chat thread.
+     */
+    fun generateImage(context: Context) {
+        val prompt = _uiState.value.inputText.trim()
+        if (prompt.isEmpty() || _uiState.value.isGenerating) return
+        val apiKey = apiKeyStore.loadKey().orEmpty()
+        val cfConfigured = com.sarthi.app.gemini.CloudflareImageStore.create(context).loadConfig().isConfigured
+        if (apiKey.isBlank() && !cfConfigured) {
+            _uiState.update { it.copy(statusNotice = "Add Cloudflare Image AI or Gemini API key in Settings first.") }
+            return
+        }
+
+        val attachedB64 = _uiState.value.attachedImageBase64
+        val appCtx = context.applicationContext
+        _uiState.update {
+            it.copy(
+                inputText = "",
+                attachedImageBase64 = null,
+                attachedImageName = null,
+                isGenerating = true,
+                statusNotice = if (cfConfigured) "Generating image with Cloudflare…" else "Generating image…",
+            )
+        }
+
+        generateJob = viewModelScope.launch {
+            try {
+                val convId = ensureActiveConversationId("Image: $prompt")
+                val now = System.currentTimeMillis()
+                dao.upsertMessage(
+                    ChatMessageEntity(
+                        id = UUID.randomUUID().toString(),
+                        conversationId = convId,
+                        role = "user",
+                        text = "Generate image: $prompt",
+                        source = "text",
+                        hasImage = attachedB64 != null,
+                        createdAtMs = now,
+                    ),
+                )
+                val placeholderId = UUID.randomUUID().toString()
+                dao.upsertMessage(
+                    ChatMessageEntity(
+                        id = placeholderId,
+                        conversationId = convId,
+                        role = "model",
+                        text = "Generating image with Nano Banana…",
+                        source = "text",
+                        createdAtMs = now + 1,
+                    ),
+                )
+                RequestCounter.recordRequest(com.sarthi.app.gemini.QuotaCategory.IMAGE)
+                val res = UnifiedImageGenerator.generate(
+                    context = appCtx,
+                    geminiApiKey = apiKey,
+                    prompt = prompt,
+                    referenceImageBase64 = attachedB64,
+                )
+                when (res) {
+                    is ImageGenResult.Success -> {
+                        RequestCounter.recordCategoryStatus(com.sarthi.app.gemini.QuotaCategory.IMAGE, 200)
+                        val savedFile = withContext(Dispatchers.IO) {
+                            NanoBananaImageClient.savePrivateImage(appCtx, res.bytes, res.mimeType)
+                        }
+                        val caption = res.caption?.takeIf { it.isNotBlank() } ?: "$prompt (${res.modelUsed})"
+                        dao.updateMessageText(
+                            placeholderId,
+                            NanoBananaImageClient.formatChatMessageWithImage(savedFile.absolutePath, caption),
+                        )
+                        dao.touchConversation(convId, System.currentTimeMillis())
+                        _uiState.update { it.copy(statusNotice = "Image ready (${res.modelUsed}).") }
+                    }
+                    is ImageGenResult.Failure -> {
+                        RequestCounter.recordCategoryStatus(
+                            com.sarthi.app.gemini.QuotaCategory.IMAGE,
+                            res.httpCode ?: 500,
+                            res.message,
+                        )
+                        dao.updateMessageText(placeholderId, "Image generation error: ${res.message}")
+                        _uiState.update { it.copy(statusNotice = res.message) }
                     }
                 }
             } finally {

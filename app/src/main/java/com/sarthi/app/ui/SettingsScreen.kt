@@ -392,6 +392,8 @@ fun SettingsScreen(
                 onSelectJobModel = onProviderSelectJobModel,
             )
 
+            com.sarthi.app.gemini.CloudflareImageSettingsCard()
+
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),

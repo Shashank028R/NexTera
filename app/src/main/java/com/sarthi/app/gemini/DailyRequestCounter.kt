@@ -70,11 +70,51 @@ object QuotaMeterHelper {
     }
 }
 
+enum class QuotaCategory {
+    TEXT,
+    ACTION,
+    IMAGE,
+}
+
+data class CategoryQuotaSnapshot(
+    val usedToday: Int = 0,
+    val lastHttpCode: Int? = null,
+    val lastError: String? = null,
+    val lastUpdatedMs: Long = 0L,
+) {
+    val isHealthy: Boolean get() = lastHttpCode == null || lastHttpCode in 200..299
+    val statusLabel: String
+        get() = when {
+            lastHttpCode == 429 -> "429 Limit"
+            lastHttpCode == 401 || lastHttpCode == 403 -> "$lastHttpCode Auth"
+            lastHttpCode != null && lastHttpCode >= 400 -> "Err $lastHttpCode"
+            usedToday > 0 -> "OK"
+            else -> "Ready"
+        }
+}
+
+data class QuotaDashboardState(
+    val totalUsed: Int = 0,
+    val totalBudget: Int = QuotaMeterHelper.DEFAULT_DAILY_BUDGET,
+    val text: CategoryQuotaSnapshot = CategoryQuotaSnapshot(),
+    val action: CategoryQuotaSnapshot = CategoryQuotaSnapshot(),
+    val image: CategoryQuotaSnapshot = CategoryQuotaSnapshot(),
+) {
+    val latestError: String?
+        get() = listOf(image, action, text)
+            .filter { !it.isHealthy && !it.lastError.isNullOrBlank() }
+            .maxByOrNull { it.lastUpdatedMs }
+            ?.lastError
+}
+
 object RequestCounter {
     private const val PREFS_NAME = "nextera_metrics"
     private const val KEY_DATE = "daily_request_date"
     private const val KEY_COUNT = "daily_request_count"
     private const val KEY_BUDGET = "daily_request_budget"
+    private const val KEY_TEXT_COUNT = "daily_text_count"
+    private const val KEY_ACTION_COUNT = "daily_action_count"
+    private const val KEY_IMAGE_COUNT = "daily_image_count"
 
     @Volatile
     private var delegate: DailyRequestCounter? = null
@@ -87,6 +127,9 @@ object RequestCounter {
 
     private val _dailyBudget = MutableStateFlow(QuotaMeterHelper.DEFAULT_DAILY_BUDGET)
     val dailyBudget: StateFlow<Int> = _dailyBudget.asStateFlow()
+
+    private val _dashboard = MutableStateFlow(QuotaDashboardState())
+    val dashboard: StateFlow<QuotaDashboardState> = _dashboard.asStateFlow()
 
     fun init(context: Context) {
         if (delegate != null) return
@@ -101,23 +144,80 @@ object RequestCounter {
         }
         val counter = DailyRequestCounter(storage)
         delegate = counter
-        _todayCount.value = counter.currentCount()
-        _dailyBudget.value = prefs.getInt(KEY_BUDGET, QuotaMeterHelper.DEFAULT_DAILY_BUDGET).coerceAtLeast(10)
+        val total = counter.currentCount()
+        val budget = prefs.getInt(KEY_BUDGET, QuotaMeterHelper.DEFAULT_DAILY_BUDGET).coerceAtLeast(10)
+        _todayCount.value = total
+        _dailyBudget.value = budget
+        val isToday = prefs.getString(KEY_DATE, null) == LocalDate.now().toString()
+        _dashboard.value = QuotaDashboardState(
+            totalUsed = total,
+            totalBudget = budget,
+            text = CategoryQuotaSnapshot(usedToday = if (isToday) prefs.getInt(KEY_TEXT_COUNT, 0) else 0),
+            action = CategoryQuotaSnapshot(usedToday = if (isToday) prefs.getInt(KEY_ACTION_COUNT, 0) else 0),
+            image = CategoryQuotaSnapshot(usedToday = if (isToday) prefs.getInt(KEY_IMAGE_COUNT, 0) else 0),
+        )
     }
 
     fun setDailyBudget(budget: Int) {
         val clamped = budget.coerceIn(10, 5_000)
         appPrefs?.edit()?.putInt(KEY_BUDGET, clamped)?.apply()
         _dailyBudget.value = clamped
+        _dashboard.value = _dashboard.value.copy(totalBudget = clamped)
     }
 
-    fun recordRequest() {
+    fun recordRequest(category: QuotaCategory = QuotaCategory.TEXT) {
         val counter = delegate ?: return
-        _todayCount.value = counter.increment()
+        val today = LocalDate.now().toString()
+        val prefs = appPrefs
+        val prevDate = prefs?.getString(KEY_DATE, null)
+        val total = counter.increment()
+        val textN = if (prevDate == today) prefs?.getInt(KEY_TEXT_COUNT, 0) ?: 0 else 0
+        val actionN = if (prevDate == today) prefs?.getInt(KEY_ACTION_COUNT, 0) ?: 0 else 0
+        val imageN = if (prevDate == today) prefs?.getInt(KEY_IMAGE_COUNT, 0) ?: 0 else 0
+        val nextText = if (category == QuotaCategory.TEXT) textN + 1 else textN
+        val nextAction = if (category == QuotaCategory.ACTION) actionN + 1 else actionN
+        val nextImage = if (category == QuotaCategory.IMAGE) imageN + 1 else imageN
+        prefs?.edit()
+            ?.putInt(KEY_TEXT_COUNT, nextText)
+            ?.putInt(KEY_ACTION_COUNT, nextAction)
+            ?.putInt(KEY_IMAGE_COUNT, nextImage)
+            ?.apply()
+        _todayCount.value = total
+        val cur = _dashboard.value
+        _dashboard.value = cur.copy(
+            totalUsed = total,
+            text = cur.text.copy(usedToday = nextText),
+            action = cur.action.copy(usedToday = nextAction),
+            image = cur.image.copy(usedToday = nextImage),
+        )
+    }
+
+    fun recordCategoryStatus(
+        category: QuotaCategory,
+        httpCode: Int,
+        errorDetail: String? = null,
+    ) {
+        val cur = _dashboard.value
+        val snapUpdate: (CategoryQuotaSnapshot) -> CategoryQuotaSnapshot = { old ->
+            old.copy(
+                lastHttpCode = httpCode,
+                lastError = if (httpCode in 200..299) null else errorDetail?.take(140),
+                lastUpdatedMs = System.currentTimeMillis(),
+            )
+        }
+        _dashboard.value = when (category) {
+            QuotaCategory.TEXT -> cur.copy(text = snapUpdate(cur.text))
+            QuotaCategory.ACTION -> cur.copy(action = snapUpdate(cur.action))
+            QuotaCategory.IMAGE -> cur.copy(image = snapUpdate(cur.image))
+        }
     }
 
     fun refresh() {
         val counter = delegate ?: return
-        _todayCount.value = counter.currentCount()
+        val total = counter.currentCount()
+        _todayCount.value = total
+        _dashboard.value = _dashboard.value.copy(totalUsed = total)
     }
+
+    const val AI_STUDIO_RATE_LIMITS_URL = "https://aistudio.google.com/rate-limit?timeRange=last-28-days"
 }

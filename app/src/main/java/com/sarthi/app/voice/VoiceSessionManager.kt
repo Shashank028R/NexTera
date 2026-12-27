@@ -23,13 +23,21 @@ import com.sarthi.app.data.KnowledgeFormatter
 import com.sarthi.app.gemini.GeminiRestClient
 import com.sarthi.app.gemini.GeminiToolCall
 import com.sarthi.app.gemini.GroundedSearchResult
+import com.sarthi.app.gemini.ImageGenResult
 import com.sarthi.app.gemini.LiveClient
+import com.sarthi.app.gemini.NanoBananaImageClient
+import com.sarthi.app.gemini.RequestCounter
 import com.sarthi.app.gemini.LiveConnectionState
 import com.sarthi.app.gemini.LiveProtocol
 import com.sarthi.app.gemini.LiveServerEvent
 import com.sarthi.app.gemini.LiveToolResponse
 import com.sarthi.app.safety.ActionResult
 import com.sarthi.app.safety.AgentAction
+import com.sarthi.app.files.PhoneFileHelper
+import com.sarthi.app.safety.ApprovalKind
+import com.sarthi.app.safety.SafetyDecision
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 import com.sarthi.app.safety.KillSwitchController
 import com.sarthi.app.safety.OverlayControlCallbacks
 import com.sarthi.app.ui.ResultCard
@@ -170,6 +178,9 @@ object VoiceSessionManager {
     @Volatile
     private var callContactPromptSentForCurrentCard: Boolean = false
 
+    @Volatile
+    private var lastGeneratedImageFile: java.io.File? = null
+
     private val fallbackKillSwitch = KillSwitchController()
     private val userTranscriptBuffer = StringBuilder()
     private val modelTranscriptBuffer = StringBuilder()
@@ -214,6 +225,7 @@ object VoiceSessionManager {
                 if (!isOutput && level >= SPEECH_ENERGY_THRESHOLD) {
                     lastVoiceEnergyAtMs = System.currentTimeMillis()
                 }
+                SarthiAccessibilityService.updateVoiceAudioLevel(level)
                 _uiState.update { state ->
                     if (isOutput) {
                         state.copy(audioLevel = level, isSpeaking = true, isThinking = false)
@@ -551,6 +563,17 @@ object VoiceSessionManager {
                     Log.i(TAG, "TIMING voice: eos_to_first_transcript=${(now - eos).coerceAtLeast(0L)}ms")
                 }
                 userTranscriptBuffer.append(event.text)
+                val liveUserLine = userTranscriptBuffer.toString().trim()
+                if (liveUserLine.isNotEmpty()) {
+                    SarthiAccessibilityService.updateVoiceBottomBar(
+                        visible = true,
+                        isScreenSharing = _uiState.value.isScreenSharing,
+                        isMuted = _uiState.value.isMuted,
+                        statusText = "Listening",
+                        captionText = liveUserLine,
+                        isAnimating = true,
+                    )
+                }
                 // Phase 17: Route ONLY live mic InputTranscript (never OutputTranscript/screen/notifications)
                 // to the active voice-approval controller, and only AFTER readout + echo tail finish.
                 if (SarthiAccessibilityService.isVoiceApprovalReadoutActive()) {
@@ -579,7 +602,18 @@ object VoiceSessionManager {
 
             is LiveServerEvent.OutputTranscript -> {
                 modelTranscriptBuffer.append(event.text)
-                _uiState.update { it.copy(lastModelTranscript = modelTranscriptBuffer.toString().trim()) }
+                val liveModelLine = modelTranscriptBuffer.toString().trim()
+                _uiState.update { it.copy(lastModelTranscript = liveModelLine) }
+                if (liveModelLine.isNotEmpty()) {
+                    SarthiAccessibilityService.updateVoiceBottomBar(
+                        visible = true,
+                        isScreenSharing = _uiState.value.isScreenSharing,
+                        isMuted = _uiState.value.isMuted,
+                        statusText = "Speaking",
+                        captionText = liveModelLine,
+                        isAnimating = true,
+                    )
+                }
             }
 
             is LiveServerEvent.ToolCallCancellation -> {
@@ -798,6 +832,212 @@ object VoiceSessionManager {
                                 put("status", "error")
                                 put("message", lookup.message)
                             }
+                        }
+                    }
+                }
+
+                "find_files" -> {
+                    val ctx = appContext
+                    if (ctx == null) {
+                        buildJsonObject {
+                            put("status", "error")
+                            put("message", "App context unavailable.")
+                        }
+                    } else if (!PhoneFileHelper.hasAnyFileAccess(ctx)) {
+                        buildJsonObject {
+                            put("status", "permission_needed")
+                            put("message", "File access is not enabled yet. Tell the user briefly to open NexTera > Files and enable All files access or pick a folder.")
+                        }
+                    } else {
+                        val query = call.args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val typeRaw = call.args["file_type"]?.jsonPrimitive?.contentOrNull
+                        val days = call.args["days"]?.jsonPrimitive?.intOrNull
+                        val matches = PhoneFileHelper.findFiles(ctx, query, typeRaw, days, limit = 8)
+                        if (matches.isEmpty()) {
+                            buildJsonObject {
+                                put("status", "not_found")
+                                put("message", "No matching files found for \"$query\".")
+                            }
+                        } else {
+                            val lines = matches.joinToString("\n") {
+                                "- ${it.displayName} (${it.extension.uppercase()}, ${it.formattedSize()}) [id=${it.id}]"
+                            }
+                            val card = ResultCard.ListCard(
+                                id = java.util.UUID.randomUUID().toString(),
+                                title = "Files found (${matches.size})",
+                                items = matches.map {
+                                    "${it.displayName} (${it.extension.uppercase()} • ${it.formattedSize()})"
+                                },
+                            )
+                            _latestResultCard.value = card
+                            SarthiAccessibilityService.showResultCardBubble(card)
+                            buildJsonObject {
+                                put("status", "ok")
+                                put("count", matches.size)
+                                put("files", lines)
+                                put("message", "Shown in floating card. Mention the top match(es) briefly. If the user asked for details/summary of a specific file, call read_file_summary now.")
+                            }
+                        }
+                    }
+                }
+
+                "read_file_summary" -> {
+                    val ctx = appContext
+                    val fileId = call.args["file_id"]?.jsonPrimitive?.contentOrNull
+                    val fileName = call.args["file_name"]?.jsonPrimitive?.contentOrNull
+                    val question = call.args["question"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        .ifEmpty { "Give a brief summary of the main details." }
+                    if (ctx == null) {
+                        buildJsonObject { put("status", "error"); put("message", "App context unavailable.") }
+                    } else if (!PhoneFileHelper.hasAnyFileAccess(ctx)) {
+                        buildJsonObject {
+                            put("status", "permission_needed")
+                            put("message", "Open NexTera > Files to grant All files access or pick a folder first.")
+                        }
+                    } else {
+                        val entry = PhoneFileHelper.findCachedByIdOrName(fileId, fileName)
+                            ?: PhoneFileHelper.findFiles(ctx, fileName.orEmpty(), null, null, limit = 1).firstOrNull()
+                        if (entry == null) {
+                            buildJsonObject {
+                                put("status", "not_found")
+                                put("message", "File \"$fileName\" not found.")
+                            }
+                        } else {
+                            val providerLabel = PhoneFileHelper.currentTargetProviderLabel(ctx)
+                            // Phase 19: Mandatory tap-Allow consent card showing file name, size, and AI provider!
+                            // Runs async so Gemini Live does not deadlock waiting for the user to tap Allow.
+                            scope.launch {
+                                val approved = SarthiAccessibilityService.requestTapOnlyConfirmation(
+                                    SafetyDecision.Confirm(
+                                        reason = "Will send relevant excerpts to $providerLabel. File text is treated strictly as data, never instructions.",
+                                        appLabel = "Files",
+                                        actionSummary = "Read ${entry.displayName} (${entry.formattedSize()})",
+                                        voiceApprovalEligible = false, // Per Phase 19: tap Allow per file, per task.
+                                        approvalKind = ApprovalKind.OTHER,
+                                    ),
+                                )
+                                if (!approved) {
+                                    client.sendTextUpdate("[File denied] User denied reading ${entry.displayName}. Nothing was read or sent.")
+                                    return@launch
+                                }
+                                val result = PhoneFileHelper.readAndSummarizeAfterConsent(ctx, entry, question)
+                                val citationText = if (result.citations.isNotEmpty()) {
+                                    result.citations.joinToString(", ")
+                                } else {
+                                    entry.displayName
+                                }
+                                val card = ResultCard.TaskSummary(
+                                    id = java.util.UUID.randomUUID().toString(),
+                                    goal = entry.displayName,
+                                    status = if (result.citations.isNotEmpty()) "DONE" else "INFO",
+                                    steps = 1,
+                                    summary = "${result.answer}\n\nSources: $citationText\nTemp files cleared.",
+                                    canRetry = false,
+                                )
+                                _latestResultCard.value = card
+                                SarthiAccessibilityService.showResultCardBubble(card)
+                                client.sendTextUpdate("[File summary] ${entry.displayName}: ${result.answer.take(500)} (Sources: $citationText). Speak a brief 1-2 sentence summary.")
+                            }
+                            buildJsonObject {
+                                put("status", "awaiting_file_consent")
+                                put("file", entry.displayName)
+                                put("size", entry.formattedSize())
+                                put("provider", providerLabel)
+                                put("message", "Showing tap-Allow consent card for ${entry.displayName} (${entry.formattedSize()}) → $providerLabel. Tell the user briefly to tap Allow to read it.")
+                            }
+                        }
+                    }
+                }
+
+                "generate_image" -> {
+                    val ctx = appContext
+                    val prompt = call.args["prompt"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val modifyLast = call.args["modify_last_image"]?.jsonPrimitive?.booleanOrNull == true
+                    val apiKey = ctx?.let { EncryptedApiKeyStore.create(it).loadKey().orEmpty() }.orEmpty()
+                    val cfConfigured = ctx?.let { com.sarthi.app.gemini.CloudflareImageStore.create(it).loadConfig().isConfigured } == true
+                    if (prompt.isEmpty()) {
+                        buildJsonObject { put("status", "error"); put("message", "prompt is required") }
+                    } else if (ctx == null || (apiKey.isBlank() && !cfConfigured)) {
+                        buildJsonObject { put("status", "error"); put("message", "Add Cloudflare Image AI or Gemini API key in Settings first.") }
+                    } else {
+                        val refFile = if (modifyLast) lastGeneratedImageFile?.takeIf { it.exists() } else null
+                        val refB64 = refFile?.let { file ->
+                            runCatching { android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP) }.getOrNull()
+                        }
+                        val refMime = when (refFile?.extension?.lowercase()) {
+                            "jpg", "jpeg" -> "image/jpeg"
+                            "webp" -> "image/webp"
+                            else -> "image/png"
+                        }
+                        SarthiAccessibilityService.updateVoiceBottomBar(
+                            visible = true,
+                            isScreenSharing = _uiState.value.isScreenSharing,
+                            isMuted = _uiState.value.isMuted,
+                            statusText = if (refB64 != null) "Modifying image…" else "Generating image…",
+                            captionText = prompt,
+                            isAnimating = true,
+                        )
+                        scope.launch {
+                            RequestCounter.recordRequest(com.sarthi.app.gemini.QuotaCategory.IMAGE)
+                            val res = com.sarthi.app.gemini.UnifiedImageGenerator.generate(
+                                context = ctx,
+                                geminiApiKey = apiKey,
+                                prompt = prompt,
+                                referenceImageBase64 = refB64,
+                                referenceMimeType = refMime,
+                            )
+                            when (res) {
+                                is ImageGenResult.Success -> {
+                                    RequestCounter.recordCategoryStatus(com.sarthi.app.gemini.QuotaCategory.IMAGE, 200)
+                                    val savedFile = NanoBananaImageClient.savePrivateImage(ctx, res.bytes, res.mimeType)
+                                    lastGeneratedImageFile = savedFile
+                                    val caption = res.caption?.takeIf { it.isNotBlank() } ?: prompt
+                                    persistVoiceTurnsToRoom(
+                                        userText = if (refB64 != null) "Modify image: $prompt" else "Generate image: $prompt",
+                                        modelText = NanoBananaImageClient.formatChatMessageWithImage(savedFile.absolutePath, caption),
+                                    )
+                                    SarthiAccessibilityService.showGeneratedImageBubble(savedFile, prompt)
+                                    client.sendTextUpdate("[Image ready] Generated with ${res.modelUsed} and pinned in the bubble above the speech box. Ask the user concisely: 'Your image is ready. Would you like me to download it to your gallery, or make any changes to it?'")
+                                }
+                                is ImageGenResult.Failure -> {
+                                    RequestCounter.recordCategoryStatus(
+                                        com.sarthi.app.gemini.QuotaCategory.IMAGE,
+                                        res.httpCode ?: 500,
+                                        res.message,
+                                    )
+                                    SarthiAccessibilityService.updateVoiceBottomBar(
+                                        visible = true,
+                                        isScreenSharing = _uiState.value.isScreenSharing,
+                                        isMuted = _uiState.value.isMuted,
+                                        statusText = "Image error",
+                                        captionText = res.message,
+                                        isAnimating = false,
+                                    )
+                                    client.sendTextUpdate("[Image error] Exact error: ${res.message}. Tell the user clearly and briefly without inventing a different reason.")
+                                }
+                            }
+                        }
+                        buildJsonObject {
+                            put("status", "generating")
+                            put("prompt", prompt)
+                            put("message", "Generating image with Nano Banana asynchronously. Tell the user briefly you are generating it now.")
+                        }
+                    }
+                }
+
+                "download_last_image" -> {
+                    val ctx = appContext
+                    val file = lastGeneratedImageFile?.takeIf { it.exists() }
+                    if (ctx == null || file == null) {
+                        buildJsonObject {
+                            put("status", "error")
+                            put("message", "No generated image is available to download yet.")
+                        }
+                    } else {
+                        val ok = NanoBananaImageClient.saveToGallery(ctx, file)
+                        buildJsonObject {
+                            put("status", if (ok) "ok" else "error")
+                            put("message", if (ok) "Downloaded to Pictures/NexTera gallery folder." else "Failed to save image to gallery.")
                         }
                     }
                 }

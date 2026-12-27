@@ -32,6 +32,7 @@ enum class SarthiScreen {
     HOME,
     CHAT,
     RESEARCH,
+    FILES,
     EXTRAS,
     SETTINGS,
     HISTORY,
@@ -115,6 +116,10 @@ class MainViewModel(
 
     fun openExtras() {
         _uiState.update { it.copy(currentScreen = SarthiScreen.EXTRAS) }
+    }
+
+    fun openFiles() {
+        _uiState.update { it.copy(currentScreen = SarthiScreen.FILES) }
     }
 
     fun openSettings() {

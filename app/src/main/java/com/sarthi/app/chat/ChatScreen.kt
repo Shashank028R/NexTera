@@ -3,8 +3,16 @@ package com.sarthi.app.chat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import android.graphics.BitmapFactory
+import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import com.sarthi.app.gemini.NanoBananaImageClient
+import java.io.File
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -65,6 +73,7 @@ fun ChatScreen(
     onAttachImage: (android.content.Context, android.net.Uri) -> Unit,
     onClearImage: () -> Unit,
     onSend: () -> Unit,
+    onImagine: () -> Unit = {},
     onDoThis: () -> Unit,
     onStop: () -> Unit,
     onStartVoice: () -> Unit,
@@ -303,7 +312,49 @@ fun ChatScreen(
                                     Spacer(modifier = Modifier.height(2.dp))
                                 }
                                 if (msg.role == "model") {
-                                    MarkdownTextContent(msg.text)
+                                    val imgPayload = NanoBananaImageClient.parseChatMessageImage(msg.text)
+                                    if (imgPayload != null) {
+                                        val (imgPath, caption) = imgPayload
+                                        val imgFile = remember(imgPath) { File(imgPath) }
+                                        val bmp = remember(imgPath) {
+                                            runCatching {
+                                                if (imgFile.exists()) BitmapFactory.decodeFile(imgFile.absolutePath) else null
+                                            }.getOrNull()
+                                        }
+                                        if (bmp != null) {
+                                            Image(
+                                                bitmap = bmp.asImageBitmap(),
+                                                contentDescription = caption,
+                                                contentScale = ContentScale.FillWidth,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp)),
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                        }
+                                        if (caption.isNotBlank()) {
+                                            Text(caption, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        if (bmp != null) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End,
+                                            ) {
+                                                TextButton(
+                                                    onClick = {
+                                                        val ok = NanoBananaImageClient.saveToGallery(context, imgFile)
+                                                        Toast.makeText(
+                                                            context,
+                                                            if (ok) "Saved to Pictures/NexTera" else "Could not save image",
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    },
+                                                ) { Text("Save to Gallery") }
+                                            }
+                                        }
+                                    } else {
+                                        MarkdownTextContent(msg.text)
+                                    }
                                 } else {
                                     Text(msg.text, style = MaterialTheme.typography.bodyMedium)
                                 }
@@ -365,16 +416,21 @@ fun ChatScreen(
                             )
                         },
                         modifier = Modifier.weight(1f),
-                    ) { Text("📷 Photo") }
+                    ) { Text("Photo", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+                    OutlinedButton(
+                        onClick = onImagine,
+                        enabled = uiState.inputText.isNotBlank() && !uiState.isGenerating,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Imagine", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
                     OutlinedButton(
                         onClick = onStartVoice,
                         modifier = Modifier.weight(1f),
-                    ) { Text("🎙 Voice") }
+                    ) { Text("Voice", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
                     OutlinedButton(
                         onClick = onDoThis,
                         enabled = uiState.inputText.isNotBlank() && !uiState.isTaskRunning,
                         modifier = Modifier.weight(1f),
-                    ) { Text("Do this") }
+                    ) { Text("Do this", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
                 }
             }
         }

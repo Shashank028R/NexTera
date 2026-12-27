@@ -1081,6 +1081,14 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             }
         }
 
+        fun updateVoiceAudioLevel(level: Float) {
+            instance?.let { service ->
+                if (service::overlayManager.isInitialized) {
+                    service.overlayManager.updateVoiceAudioLevel(level)
+                }
+            }
+        }
+
         fun updateVoiceBottomBar(
             visible: Boolean,
             isScreenSharing: Boolean,
@@ -1107,6 +1115,12 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             val service = instance
                 ?: return ActionResult.Error("AccessibilityService is not connected. Enable NexTera in Accessibility settings.")
             return service.captureScreenFrameForLive()
+        }
+
+        fun showGeneratedImageBubble(imageFile: java.io.File, prompt: String) {
+            val service = instance ?: return
+            if (!service::overlayManager.isInitialized) return
+            service.overlayManager.showGeneratedImageBubble(imageFile, prompt)
         }
 
         fun showSearchResultBubble(
@@ -1215,6 +1229,14 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
                     service.overlayManager.showKillSwitch()
                 }
             }
+        }
+
+        suspend fun requestTapOnlyConfirmation(confirm: SafetyDecision.Confirm): Boolean {
+            val service = instance ?: return false
+            if (!service::overlayManager.isInitialized) return false
+            return service.overlayManager.requestConfirmationToken(
+                confirm.copy(voiceApprovalEligible = false),
+            ) != null
         }
 
         fun resolveContactForLive(query: String): com.sarthi.app.access.ContactLookupResult =

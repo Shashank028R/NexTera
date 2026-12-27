@@ -48,6 +48,9 @@ import com.sarthi.app.extras.ExtrasViewModel
 import com.sarthi.app.extras.FileRemindersStore
 import com.sarthi.app.extras.FileRoutinesStore
 import com.sarthi.app.extras.ShareIntentHelper
+import com.sarthi.app.files.FileTempStore
+import com.sarthi.app.files.FilesScreen
+import com.sarthi.app.files.FilesViewModel
 import com.sarthi.app.providers.ProviderViewModel
 import com.sarthi.app.research.FileResearchStore
 import com.sarthi.app.research.ResearchScreen
@@ -160,6 +163,10 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private val filesViewModel: FilesViewModel by viewModels {
+        FilesViewModel.Factory(applicationContext)
+    }
+
     private val providerViewModel: ProviderViewModel by viewModels {
         val modelPrefs = applicationContext.getSharedPreferences("nextera_model_prefs", MODE_PRIVATE)
         ProviderViewModel.Factory(
@@ -216,6 +223,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         RequestCounter.init(applicationContext)
+        // Phase 19: Guarantee no stale extracted temp files survive across app restarts.
+        FileTempStore.create(applicationContext.filesDir).clearAll()
         captureShareIntent(intent)
         if (isVoiceStartIntent(intent)) {
             pendingShortcutVoiceStart = true
@@ -236,6 +245,7 @@ class MainActivity : ComponentActivity() {
                 val voiceResultCard by VoiceSessionManager.latestResultCard.collectAsStateWithLifecycle()
                 val dailyRequestCount by RequestCounter.todayCount.collectAsStateWithLifecycle()
                 val dailyRequestBudget by RequestCounter.dailyBudget.collectAsStateWithLifecycle()
+                val quotaDashboard by RequestCounter.dashboard.collectAsStateWithLifecycle()
                 LaunchedEffect(pendingSharedText, pendingSharedImageUri) {
                     val text = pendingSharedText
                     val img = pendingSharedImageUri
@@ -492,6 +502,10 @@ class MainActivity : ComponentActivity() {
                                 notificationsGranted = notificationsGranted,
                                 dailyRequestCount = dailyRequestCount,
                                 dailyRequestBudget = dailyRequestBudget,
+                                quotaDashboard = quotaDashboard,
+                                onOpenAiStudioLimits = {
+                                    openSafeUrl(RequestCounter.AI_STUDIO_RATE_LIMITS_URL)
+                                },
                                 voiceState = voiceState,
                                 taskInput = uiState.taskInput,
                                 userReplyInput = uiState.userReplyInput,
@@ -510,6 +524,7 @@ class MainActivity : ComponentActivity() {
                                 onClearLog = viewModel::clearTaskLog,
                                 onOpenChat = viewModel::openChat,
                                 onOpenResearch = viewModel::openResearch,
+                                onOpenFiles = viewModel::openFiles,
                                 onOpenExtras = viewModel::openExtras,
                                 onCopyResult = copyResultText,
                                 onShareResult = shareResultText,
@@ -560,6 +575,7 @@ class MainActivity : ComponentActivity() {
                             onAttachImage = chatViewModel::attachImage,
                             onClearImage = chatViewModel::clearAttachedImage,
                             onSend = chatViewModel::sendMessage,
+                            onImagine = { chatViewModel.generateImage(this@MainActivity) },
                             onDoThis = chatViewModel::runTaskFromChat,
                             onStop = chatViewModel::stopGenerating,
                             onStartVoice = startVoiceWithPermissions,
@@ -584,6 +600,25 @@ class MainActivity : ComponentActivity() {
                             onOpenChromeSearch = { q ->
                                 openSafeUrl("https://www.google.com/search?q=${Uri.encode(q)}")
                             },
+                            onBack = viewModel::navigateHome,
+                        )
+                    }
+
+                    SarthiScreen.FILES -> {
+                        val filesState by filesViewModel.uiState.collectAsStateWithLifecycle()
+                        FilesScreen(
+                            uiState = filesState,
+                            onRefreshAccess = filesViewModel::refreshAccessAndIndex,
+                            onIndexAllFiles = filesViewModel::indexAllFilesMetadataOnly,
+                            onFolderPicked = filesViewModel::indexFolderTreeUri,
+                            onSearchChanged = filesViewModel::onSearchQueryChanged,
+                            onTypeFilterChanged = filesViewModel::onTypeFilterChanged,
+                            onDateFilterChanged = filesViewModel::onDateFilterChanged,
+                            onQuestionChanged = filesViewModel::onQuestionChanged,
+                            onRequestReadFile = filesViewModel::requestReadFile,
+                            onAllowRead = filesViewModel::allowPendingRead,
+                            onDenyRead = filesViewModel::denyPendingRead,
+                            onClearTempNow = filesViewModel::clearAllTempNow,
                             onBack = viewModel::navigateHome,
                         )
                     }
