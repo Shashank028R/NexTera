@@ -174,10 +174,10 @@ class TaskRunnerTest {
     }
 
     @Test
-    fun backsOffAndFallsBackToFlashLiteOn429() = runTest {
+    fun fallsBackImmediatelyToFlashLiteOn429WithoutDelay() = runTest {
         val client = ScriptedGeminiClient(
             mutableListOf(
-                GenerateStepResult.RateLimited("Quota exceeded", retryAfterSeconds = 1),
+                GenerateStepResult.RateLimited("Quota exceeded", retryAfterSeconds = 10),
                 toolResponse("done", buildJsonObject { put("summary", "Finished on fallback") }, id = "f1"),
             ),
         )
@@ -188,15 +188,46 @@ class TaskRunnerTest {
             primaryModel = "gemini-3.8-flash",
             fallbackModel = "gemini-3.5-flash-lite",
             settleDelayMs = 0L,
-            baseBackoffMs = 1L,
+            baseBackoffMs = 5_000L,
             askUserHandler = { null },
             onStateUpdate = {},
         )
 
+        val beforeVirtualMs = testScheduler.currentTime
         val state = runner.runTask("key", "test fallback")
+        val elapsedVirtualMs = testScheduler.currentTime - beforeVirtualMs
         assertEquals(TaskStatus.DONE, state.status)
+        assertEquals(0L, elapsedVirtualMs) // Must switch immediately with ZERO backoff delay.
         assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite"), client.receivedModels)
         assertTrue(state.logs.any { it.kind == StepLogKind.RATE_LIMIT && it.message.contains("429") })
+    }
+
+    @Test
+    fun backsOffOn429OnlyWhenNoOtherModelAvailable() = runTest {
+        val client = ScriptedGeminiClient(
+            mutableListOf(
+                GenerateStepResult.RateLimited("Quota exceeded", retryAfterSeconds = 2),
+                toolResponse("done", buildJsonObject { put("summary", "Recovered after backoff") }, id = "b1"),
+            ),
+        )
+        val runner = TaskRunner(
+            geminiClient = client,
+            executeAction = { ActionResult.Success("ok", data = """{"package":"com.example","nodes":[]}""") },
+            killSwitch = KillSwitchController(),
+            primaryModel = "gemini-3.5-flash-lite",
+            fallbackModel = "gemini-3.5-flash-lite",
+            settleDelayMs = 0L,
+            baseBackoffMs = 1_000L,
+            askUserHandler = { null },
+            onStateUpdate = {},
+        )
+
+        val beforeVirtualMs = testScheduler.currentTime
+        val state = runner.runTask("key", "test single-model backoff")
+        val elapsedVirtualMs = testScheduler.currentTime - beforeVirtualMs
+        assertEquals(TaskStatus.DONE, state.status)
+        assertEquals(2_000L, elapsedVirtualMs) // Must respect backoff when no alternate model exists.
+        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.5-flash-lite"), client.receivedModels)
     }
 
     @Test

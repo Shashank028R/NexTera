@@ -724,9 +724,9 @@ class GeminiRestClient(
 
         private val sharedClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .connectTimeout(8, TimeUnit.SECONDS)
-                .readTimeout(12, TimeUnit.SECONDS)
-                .writeTimeout(8, TimeUnit.SECONDS)
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(9, TimeUnit.SECONDS)
+                .writeTimeout(6, TimeUnit.SECONDS)
                 .build()
         }
 

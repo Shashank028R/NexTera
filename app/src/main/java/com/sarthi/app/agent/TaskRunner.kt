@@ -756,6 +756,7 @@ class TaskRunner(
     ): GenerateStepResult {
         var model = currentModel
         var attempt = 0
+        val triedOn429 = mutableSetOf<String>()
 
         while (true) {
             val effectiveSystemPrompt = if (knowledgeContext.isBlank()) {
@@ -798,6 +799,24 @@ class TaskRunner(
                 return result
             }
 
+            triedOn429.add(model)
+            val fallbackOn429 = when {
+                fallbackModel.isNotBlank() && fallbackModel !in triedOn429 -> fallbackModel
+                model != GeminiRestClient.DEFAULT_PLANNER_MODEL &&
+                    GeminiRestClient.DEFAULT_PLANNER_MODEL !in triedOn429 -> GeminiRestClient.DEFAULT_PLANNER_MODEL
+                else -> ""
+            }
+            if (fallbackOn429.isNotEmpty()) {
+                logEvent("HTTP 429 on $model; immediately switching to $fallbackOn429 (no backoff)")
+                onModelSwitch(
+                    fallbackOn429,
+                    "Rate limited (429) on $model. Immediately switching to $fallbackOn429…",
+                    2, // Try returning to primaryModel after 2 steps.
+                )
+                model = fallbackOn429
+                continue
+            }
+
             if (attempt >= maxRateLimitRetries) {
                 return result
             }
@@ -805,20 +824,8 @@ class TaskRunner(
             val backoffMs = result.retryAfterSeconds?.times(1000L)?.coerceIn(1000L, 20_000L)
                 ?: (baseBackoffMs shl attempt).coerceAtMost(20_000L)
             val backoffSec = (backoffMs + 999L) / 1000L
-
-            if (model == primaryModel && fallbackModel.isNotBlank() && fallbackModel != model) {
-                logEvent("HTTP 429 on $model; backing off ${backoffSec}s and temporarily switching to $fallbackModel")
-                onModelSwitch(
-                    fallbackModel,
-                    "Rate limited (429) on $model. Waiting ${backoffSec}s and switching to $fallbackModel temporarily…",
-                    2, // Try returning to primaryModel after 2 steps.
-                )
-                model = fallbackModel
-            } else {
-                logEvent("HTTP 429 on $model; backing off ${backoffSec}s")
-                onNotice("Rate limited (429) on $model. Waiting ${backoffSec}s before retry…")
-            }
-
+            logEvent("HTTP 429 on $model; no other model available, backing off ${backoffSec}s")
+            onNotice("Rate limited (429) on $model. Waiting ${backoffSec}s before retry…")
             delay(backoffMs)
             attempt++
         }

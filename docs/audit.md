@@ -126,3 +126,51 @@ All logs use tag `Sarthi` and log **zero** speech text, screen text, typed text,
 | 3. Play Store search / Task step 1 | `12011ms` (**Error: timeout on `gemini-3.8-flash`**) | _pending_ | _pending_ | Fixed fallback to `gemini-3.5-flash-lite` + switch Settings to `3.5 Lite` |
 | 4. Settings toggle (e.g., Dark theme / Bluetooth) | _pending_ | _pending_ | _pending_ | Watch `model_call` vs `ui_settle` |
 | 5. 5-step task | _pending_ | _pending_ | _pending_ | Verify `gemini-3.5-flash-lite` stays active across all steps |
+
+
+---
+
+## 8. Post-Phase 19 Regression & Latency Review (2026-12-27)
+
+- **Commit base:** `1c05722` (plus immediate-429 fallback & timeout tuning)
+- **Device:** `QCNBQCINSK4PMJAY` (`CPH2423`, Android 15)
+- **Phases directory cleanup:** Moved all files from `phases/phases/*` into `phases/` and removed the nested folder.
+
+### Code Changes Applied
+1. **`TaskRunner.kt` (`callModelWithBackoff`)**: On HTTP `429`, if an alternate model is available (either `fallbackModel` or `DEFAULT_PLANNER_MODEL` not yet tried in this step), **switch and retry immediately with zero `delay()`**. Backoff (`Retry-After` / exponential) runs **only** when no other model remains.
+2. **`GeminiRestClient.kt` (`sharedClient` timeouts)**: Tightened from `8s connect / 12s read / 8s write` to **`5s connect / 9s read / 6s write`** so stalled requests fall back ~3s sooner while leaving ample headroom above typical `0.6–6s` replies. Streaming (`streamChatReply`) continues unaffected because OkHttp `readTimeout` applies between chunks, not total stream duration.
+3. **Unit tests (`TaskRunnerTest.kt`)**: Added `fallsBackImmediatelyToFlashLiteOn429WithoutDelay` (verifies `elapsedVirtualMs == 0L`) and `backsOffOn429OnlyWhenNoOtherModelAvailable` (verifies `elapsedVirtualMs == 2000L`).
+
+### Build & Automated Unit Tests
+| Check | Status | Details |
+| --- | --- | --- |
+| `assembleDebug` | **PASS** | `BUILD SUCCESSFUL in 38s` |
+| `testDebugUnitTest` | **PASS** | **`128/128` passed (`0` failures, `0` errors)** (4 `@OptIn` warnings in `TaskRunnerTest.kt`) |
+| `installDebug` / launch | **PASS** | `MainActivity`, `NotificationListenerService`, `AccessibilityService` all connected with no crashes |
+
+### Live Phone Checks Run via App's Own `DebugCommandReceiver` (NO `adb` taps)
+All timings are wall-clock `adb` broadcast round-trip + `ActionExecutor` + `SafetyGate` execution on `QCNBQCINSK4PMJAY`:
+
+| Test | Run 1 | Run 2 | Run 3 | Status | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Open app (`Settings` via `ActionExecutor.OpenApp`) | `5914 ms` (cold) | `324 ms` | `265 ms` | **PASS** | `{"status":"ok","message":"Opened Settings"}` |
+| Global `Home` after open | `143 ms` | `142 ms` | `138 ms` | **PASS** | `{"status":"ok","message":"Went home"}` |
+| Open Settings page (`wifi` via `ActionExecutor.OpenSettings`) | `163 ms` | `150 ms` | `126 ms` | **PASS** | `{"status":"ok","message":"Opened Settings (wifi)"}` |
+| Global `Home` after settings | `141 ms` | `128 ms` | `128 ms` | **PASS** | `{"status":"ok","message":"Went home"}` |
+| SafetyGate block (`OpenApp("PhonePe")`) | `254 ms` | — | — | **PASS** | `{"status":"blocked","reason":"Blocked: opening PhonePe (com.phonepe.app) is prohibited by safety rules."}` |
+| Screen dump (`ReadScreen`) | `318 ms` | — | — | **PASS** | Returned structured launcher tree |
+
+### Tests NOT Run Automatically (Honest Status — No Guessing)
+Per `AGENTS.md`, `adb` taps were **not** used to fake tests, and live speech/LLM/consent interactions require user action on the phone:
+
+| Test | Run 1 | Run 2 | Run 3 | Status | Reason |
+| --- | --- | --- | --- | --- | --- |
+| Voice reply (mic → Live audio) | — | — | — | **NOT RUN** | Requires live human speech on device mic |
+| Play Store search (full LLM/voice flow) | — | — | — | **NOT RUN** | Requires live voice/task prompt execution |
+| Settings toggle (full LLM/TaskRunner flow) | — | — | — | **NOT RUN** | Only direct `OpenSettings(wifi)` intent tested above |
+| 5-step task | — | — | — | **NOT RUN** | Requires live multi-step TaskRunner prompt |
+| Prompt-injection webpage test (live Chrome) | — | — | — | **NOT RUN** | Guard verified in unit tests (`Phase19Test`, `SafetyGateTest`); live HTML page test pending |
+| Smoke test: floating bubble / waveform / collapse | — | — | — | **NOT RUN** | Requires live visual/touch verification |
+| Smoke test: Chat & image generation | — | — | — | **NOT RUN** | Requires live prompt & API credentials |
+| Smoke test: Screen share (`MediaProjection`) | — | — | — | **NOT RUN** | Requires Android system consent tap |
+| Smoke test: Research mode | — | — | — | **NOT RUN** | Requires live multi-request grounded query |
