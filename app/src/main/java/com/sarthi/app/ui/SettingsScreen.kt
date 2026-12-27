@@ -36,11 +36,26 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 
+import com.sarthi.app.providers.JobRole
+import com.sarthi.app.providers.ProviderManagerUiState
+import com.sarthi.app.providers.ProviderSettingsSection
+import com.sarthi.app.providers.ProviderType
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     uiState: MainUiState,
     dailyRequestCount: Int,
+    providerState: ProviderManagerUiState = ProviderManagerUiState(),
+    onProviderSelected: (ProviderType) -> Unit = {},
+    onProviderLabelChanged: (String) -> Unit = {},
+    onProviderSecretChanged: (String) -> Unit = {},
+    onProviderPaidToggled: (Boolean) -> Unit = {},
+    onProviderAddKey: () -> Unit = {},
+    onProviderTestKey: (String) -> Unit = {},
+    onProviderToggleEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onProviderDeleteKey: (String) -> Unit = {},
+    onProviderSelectJobModel: (JobRole, String) -> Unit = { _, _ -> },
     onApiKeyChanged: (String) -> Unit,
     onSaveKey: () -> Unit,
     onTestKey: () -> Unit,
@@ -363,6 +378,19 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            ProviderSettingsSection(
+                state = providerState,
+                onProviderSelected = onProviderSelected,
+                onLabelChanged = onProviderLabelChanged,
+                onSecretChanged = onProviderSecretChanged,
+                onPaidToggled = onProviderPaidToggled,
+                onAddKey = onProviderAddKey,
+                onTestKey = onProviderTestKey,
+                onToggleEnabled = onProviderToggleEnabled,
+                onDeleteKey = onProviderDeleteKey,
+                onSelectJobModel = onProviderSelectJobModel,
+            )
 
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(

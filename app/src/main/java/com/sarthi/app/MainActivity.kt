@@ -48,6 +48,7 @@ import com.sarthi.app.extras.ExtrasViewModel
 import com.sarthi.app.extras.FileRemindersStore
 import com.sarthi.app.extras.FileRoutinesStore
 import com.sarthi.app.extras.ShareIntentHelper
+import com.sarthi.app.providers.ProviderViewModel
 import com.sarthi.app.research.FileResearchStore
 import com.sarthi.app.research.ResearchScreen
 import com.sarthi.app.research.ResearchViewModel
@@ -156,6 +157,21 @@ class MainActivity : ComponentActivity() {
                 ?: GeminiRestClient.DEFAULT_PLANNER_MODEL,
             fallbackModel = modelPrefs.getString("fallback_model", GeminiRestClient.FALLBACK_PLANNER_MODEL)
                 ?: GeminiRestClient.FALLBACK_PLANNER_MODEL,
+        )
+    }
+
+    private val providerViewModel: ProviderViewModel by viewModels {
+        val modelPrefs = applicationContext.getSharedPreferences("nextera_model_prefs", MODE_PRIVATE)
+        ProviderViewModel.Factory(
+            appContext = applicationContext,
+            syncLegacyModelPrefs = { jobCfg ->
+                modelPrefs.edit()
+                    .putString("planner_model", jobCfg.plannerModel)
+                    .putString("chat_model", jobCfg.chatModel)
+                    .putString("research_model", jobCfg.researchModel)
+                    .putString("live_model", jobCfg.voiceModel)
+                    .apply()
+            },
         )
     }
 
@@ -598,26 +614,39 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    SarthiScreen.SETTINGS -> SettingsScreen(
-                        uiState = uiState,
-                        dailyRequestCount = dailyRequestCount,
-                        onApiKeyChanged = viewModel::onApiKeyInputChanged,
-                        onSaveKey = viewModel::saveApiKey,
-                        onTestKey = viewModel::testApiKey,
-                        onClearKey = viewModel::clearApiKey,
-                        onPlannerModelChanged = viewModel::onPlannerModelChanged,
-                        onFallbackModelChanged = viewModel::onFallbackModelChanged,
-                        onLiveModelChanged = viewModel::onLiveModelChanged,
-                        onLiveVoiceNameChanged = viewModel::onLiveVoiceNameChanged,
-                        onThinkingLevelChanged = viewModel::onThinkingLevelChanged,
-                        onSaveModels = viewModel::saveModels,
-                        onKnowledgeKeyChanged = viewModel::onKnowledgeKeyChanged,
-                        onKnowledgeValueChanged = viewModel::onKnowledgeValueChanged,
-                        onAddKnowledge = viewModel::addKnowledgeEntry,
-                        onDeleteKnowledge = viewModel::deleteKnowledgeEntry,
-                        onResetKnowledge = viewModel::resetKnowledgeDefaults,
-                        onBack = viewModel::navigateHome,
-                    )
+                    SarthiScreen.SETTINGS -> {
+                        val providerState by providerViewModel.uiState.collectAsStateWithLifecycle()
+                        SettingsScreen(
+                            uiState = uiState,
+                            dailyRequestCount = dailyRequestCount,
+                            providerState = providerState,
+                            onProviderSelected = providerViewModel::onNewProviderSelected,
+                            onProviderLabelChanged = providerViewModel::onNewLabelChanged,
+                            onProviderSecretChanged = providerViewModel::onNewSecretChanged,
+                            onProviderPaidToggled = providerViewModel::onNewPaidToggled,
+                            onProviderAddKey = providerViewModel::addKey,
+                            onProviderTestKey = providerViewModel::testKey,
+                            onProviderToggleEnabled = providerViewModel::toggleKeyEnabled,
+                            onProviderDeleteKey = providerViewModel::deleteKey,
+                            onProviderSelectJobModel = providerViewModel::setJobModel,
+                            onApiKeyChanged = viewModel::onApiKeyInputChanged,
+                            onSaveKey = viewModel::saveApiKey,
+                            onTestKey = viewModel::testApiKey,
+                            onClearKey = viewModel::clearApiKey,
+                            onPlannerModelChanged = viewModel::onPlannerModelChanged,
+                            onFallbackModelChanged = viewModel::onFallbackModelChanged,
+                            onLiveModelChanged = viewModel::onLiveModelChanged,
+                            onLiveVoiceNameChanged = viewModel::onLiveVoiceNameChanged,
+                            onThinkingLevelChanged = viewModel::onThinkingLevelChanged,
+                            onSaveModels = viewModel::saveModels,
+                            onKnowledgeKeyChanged = viewModel::onKnowledgeKeyChanged,
+                            onKnowledgeValueChanged = viewModel::onKnowledgeValueChanged,
+                            onAddKnowledge = viewModel::addKnowledgeEntry,
+                            onDeleteKnowledge = viewModel::deleteKnowledgeEntry,
+                            onResetKnowledge = viewModel::resetKnowledgeDefaults,
+                            onBack = viewModel::navigateHome,
+                        )
+                    }
 
                     SarthiScreen.HISTORY -> HistoryScreen(
                         entries = uiState.history,
