@@ -23,61 +23,11 @@ interface KnowledgeStore {
 }
 
 /**
- * Basic, non-sensitive public profile seeded into NexTera's local knowledge base.
- * Private details (phone, email, academic scores) are intentionally omitted from git;
- * add them on-device via Settings > Knowledge Base if desired.
+ * Empty by default for public releases — zero personal developer info is bundled
+ * or injected into prompts. Users may optionally add their own entries on-device.
  */
 object DefaultKnowledge {
-    val seedEntries: List<KnowledgeEntry> = listOf(
-        KnowledgeEntry(
-            id = "dev_creator",
-            key = "Developer of NexTera",
-            value = "NexTera was created and developed by Shashank Kumar.",
-            category = "developer",
-        ),
-        KnowledgeEntry(
-            id = "dev_role",
-            key = "Developer role",
-            value = "Full Stack Developer specializing in MERN stack, Python, AI/ML integration, and DSA.",
-            category = "developer",
-        ),
-        KnowledgeEntry(
-            id = "dev_location",
-            key = "Developer location",
-            value = "Muzaffarpur, Bihar, India.",
-            category = "developer",
-        ),
-        KnowledgeEntry(
-            id = "dev_education",
-            key = "Developer education",
-            value = "B.Tech in Computer Science and Engineering at Dev Bhoomi Uttarakhand University (2023–2027).",
-            category = "developer",
-        ),
-        KnowledgeEntry(
-            id = "dev_skills",
-            key = "Developer skills",
-            value = "Python, JavaScript, Java, C, C++, SQL, MERN Stack (MongoDB, Express.js, React.js, Node.js), Tailwind CSS, AI/ML integration, Socket.IO, Git, GitHub.",
-            category = "developer",
-        ),
-        KnowledgeEntry(
-            id = "dev_experience",
-            key = "Developer experience",
-            value = "Web Developer Intern at Zidio Development (Remote, May 2025 – July 2025).",
-            category = "developer",
-        ),
-        KnowledgeEntry(
-            id = "dev_projects",
-            key = "Developer projects",
-            value = "MateStay (scalable marketplace & property finder) and CogniFlow (AI/ML-powered real-time chat platform).",
-            category = "developer",
-        ),
-        KnowledgeEntry(
-            id = "dev_profiles",
-            key = "Developer public profiles",
-            value = "GitHub: github.com/Shashank028R | LinkedIn: linkedin.com/in/Shashank-Kumar | LeetCode: leetcode.com/u/Shashank028R",
-            category = "developer",
-        ),
-    )
+    val seedEntries: List<KnowledgeEntry> = emptyList()
 }
 
 object KnowledgeFormatter {

@@ -20,7 +20,8 @@ class Phase16Test {
         val store = FileRoutinesStore(tempDir.newFile("routines.json").apply { delete() })
         val initial = store.loadRoutines()
         assertTrue(initial.isNotEmpty())
-        assertNotNull(store.findByTrigger("Hey NexTera, good morning!"))
+        assertNotNull(store.findByTrigger("Good morning!"))
+        assertTrue(store.findByTrigger("Hey NexTera, good morning!") == null)
 
         val added = store.addRoutine("Study", "study time", "Open Notes")
         assertEquals(initial.size + 1, store.loadRoutines().size)

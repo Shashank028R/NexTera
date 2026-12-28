@@ -65,7 +65,7 @@ class FileRoutinesStore(
         val item = RoutineItem(
             id = UUID.randomUUID().toString(),
             name = name.trim(),
-            triggerPhrase = triggerPhrase.trim().lowercase(),
+            triggerPhrase = normalizeCommand(triggerPhrase),
             goal = goal.trim(),
         )
         write(loadRoutines() + item)
@@ -73,15 +73,42 @@ class FileRoutinesStore(
     }
 
     @Synchronized
+    fun updateRoutine(id: String, name: String, triggerPhrase: String, goal: String): RoutineItem? {
+        val cleanName = name.trim()
+        val cleanGoal = goal.trim()
+        if (cleanName.isEmpty() || cleanGoal.isEmpty()) return null
+        val normalizedTrigger = normalizeCommand(triggerPhrase.ifBlank { cleanName })
+        var updatedItem: RoutineItem? = null
+        val nextList = loadRoutines().map { existing ->
+            if (existing.id == id) {
+                existing.copy(
+                    name = cleanName,
+                    triggerPhrase = normalizedTrigger,
+                    goal = cleanGoal,
+                ).also { updatedItem = it }
+            } else {
+                existing
+            }
+        }
+        if (updatedItem != null) write(nextList)
+        return updatedItem
+    }
+
+    @Synchronized
     fun deleteRoutine(id: String) {
         write(loadRoutines().filterNot { it.id == id })
     }
 
+    /**
+     * Exact whole-command trigger match (NOT substring matching) after lowercasing,
+     * stripping surrounding punctuation, and collapsing whitespace.
+     */
     fun findByTrigger(spokenText: String): RoutineItem? {
-        val lower = spokenText.trim().lowercase()
-        if (lower.isEmpty()) return null
+        val normalizedInput = normalizeCommand(spokenText)
+        if (normalizedInput.isEmpty()) return null
         return loadRoutines().firstOrNull { r ->
-            r.triggerPhrase.isNotEmpty() && lower.contains(r.triggerPhrase)
+            val trig = normalizeCommand(r.triggerPhrase)
+            trig.isNotEmpty() && normalizedInput == trig
         }
     }
 
@@ -97,6 +124,14 @@ class FileRoutinesStore(
 
     companion object {
         const val FILE_NAME = "nextera_routines.json"
+
+        fun normalizeCommand(raw: String): String {
+            return raw.trim()
+                .lowercase()
+                .replace(Regex("""[.,!?;:'"“”‘’()\[\]{}]+"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+        }
 
         fun create(context: Context): FileRoutinesStore =
             FileRoutinesStore(File(context.filesDir, FILE_NAME))

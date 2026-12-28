@@ -7,6 +7,7 @@ enum class BubbleMode {
     FILES,
     RESULT,
     IMAGE,
+    APPROVAL,
 }
 
 object OrbAnimationPolicy {

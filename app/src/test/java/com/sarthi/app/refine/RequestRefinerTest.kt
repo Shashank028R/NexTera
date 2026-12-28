@@ -1,0 +1,121 @@
+package com.sarthi.app.refine
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RequestRefinerTest {
+
+    @Test
+    fun clearCommandsBypassModelAndRunImmediately() {
+        val wa = RequestRefiner.refine("whatsapp Rahul saying I am here")
+        assertTrue(wa is RefinedRequest.ClearFastAction)
+
+        val alarm = RequestRefiner.refine("set alarm for 7 am")
+        assertTrue(alarm is RefinedRequest.ClearFastAction)
+
+        val open = RequestRefiner.refine("open YouTube")
+        assertTrue(open is RefinedRequest.ClearLocalCommand)
+    }
+
+    @Test
+    fun vagueOrIncompleteCommandsAskOneShortQuestionAndNeverGuess() {
+        val noText = RequestRefiner.refine("message Rahul") as RefinedRequest.AskUser
+        assertEquals(MissingField.CONTENT, noText.missingField)
+        assertEquals("Rahul", noText.partialRecipient)
+        assertTrue(noText.question.contains("Rahul"))
+
+        val noTarget = RequestRefiner.refine("send a message") as RefinedRequest.AskUser
+        assertEquals(MissingField.TARGET, noTarget.missingField)
+
+        val noCallTarget = RequestRefiner.refine("call") as RefinedRequest.AskUser
+        assertEquals(MissingField.TARGET, noCallTarget.missingField)
+
+        // With context hint, "say hello" asks to confirm recipient — never silently sends!
+        val withHint = RequestRefiner.refine(
+            "say hello",
+            ConversationContextHint(lastApp = "whatsapp", lastRecipient = "Priya"),
+        ) as RefinedRequest.AskUser
+        assertEquals(MissingField.CONFIRM_RECIPIENT, withHint.missingField)
+        assertTrue(withHint.question.contains("Priya"))
+
+        // Combine follow-up answer into a clear fast action command
+        val combined = RequestRefiner.combineClarification(noText, "Running 5 mins late")
+        assertEquals("whatsapp Rahul saying Running 5 mins late", combined)
+        assertNull(RequestRefiner.combineClarification(noText, "cancel"))
+    }
+
+    @Test
+    fun unparseableActionRequestUsesLightModelFallback() {
+        val tricky = RequestRefiner.refine("tell the guy from college I'll drop the notes tonight")
+        assertTrue(tricky is RefinedRequest.NeedsLightModel)
+    }
+
+    @Test
+    fun existingChatMatcherHandlesExactFuzzyMultipleAndNoMatch() {
+        val inbox = listOf(
+            ChatCandidate(displayName = "Rahul Sharma", username = "rahul_s", nickname = "Bhai", isExistingChat = true),
+            ChatCandidate(displayName = "Amit Verma", username = "amit.v", isExistingChat = true),
+            ChatCandidate(displayName = "Rahul Gupta", username = "rgupta", isExistingChat = true),
+            ChatCandidate(displayName = "Rohan New", username = "rohan_new", isExistingChat = false),
+        )
+
+        // Fuzzy single match (close spelling "Ameet" -> "Amit Verma")
+        val fuzzySingle = ExistingChatMatcher.matchCandidates("Ameet", inbox)
+        assertTrue(fuzzySingle is ChatMatchResult.SingleMatch)
+        assertEquals("Amit Verma", (fuzzySingle as ChatMatchResult.SingleMatch).candidate.displayName)
+
+        // Nickname match
+        val nickSingle = ExistingChatMatcher.matchCandidates("Bhai", inbox)
+        assertTrue(nickSingle is ChatMatchResult.SingleMatch)
+        assertEquals("Rahul Sharma", (nickSingle as ChatMatchResult.SingleMatch).candidate.displayName)
+
+        // Multiple matches ("Rahul" matches both Rahul Sharma & Rahul Gupta)
+        val multi = ExistingChatMatcher.matchCandidates("Rahul", inbox)
+        assertTrue(multi is ChatMatchResult.MultipleMatches)
+        assertEquals(2, (multi as ChatMatchResult.MultipleMatches).candidates.size)
+
+        // Only unchatted profile exists -> ignored unless explicitly requested!
+        val ignoredNew = ExistingChatMatcher.matchCandidates("Rohan New", inbox, allowNewPerson = false)
+        assertTrue(ignoredNew is ChatMatchResult.NoMatch)
+        assertEquals(1, (ignoredNew as ChatMatchResult.NoMatch).unchattedProfilesIgnored)
+
+        // Explicit new person allowed
+        val allowedNew = ExistingChatMatcher.matchCandidates("Rohan New", inbox, allowNewPerson = true)
+        assertTrue(allowedNew is ChatMatchResult.SingleMatch)
+
+        // Total miss -> NoMatch
+        val none = ExistingChatMatcher.matchCandidates("Zaphod", inbox)
+        assertTrue(none is ChatMatchResult.NoMatch)
+        assertEquals(0, (none as ChatMatchResult.NoMatch).unchattedProfilesIgnored)
+    }
+
+    @Test
+    fun parseInboxSeparatesExistingChatsFromSuggestedProfiles() {
+        val screenJson = """
+            {"package":"com.instagram.android","nodes":[
+              {"id":1,"class":"TextView","text":"Rahul Sharma","clickable":true,"bounds":[0,0,10,10]},
+              {"id":2,"class":"TextView","text":"More accounts","clickable":false,"bounds":[0,0,10,10]},
+              {"id":3,"class":"TextView","text":"Rahul Stranger","clickable":true,"bounds":[0,0,10,10]}
+            ]}
+        """.trimIndent()
+        val parsed = ExistingChatMatcher.parseInboxCandidatesFromScreenJson(screenJson)
+        assertEquals(2, parsed.size)
+        assertTrue(parsed[0].isExistingChat)
+        assertFalse(parsed[1].isExistingChat)
+    }
+
+    @Test
+    fun chatAliasStoreSavesFindsAndDeletes() {
+        var backing: String? = null
+        val store = ChatAliasStore(readRaw = { backing }, writeRaw = { backing = it }, clockMs = { 42L })
+        val saved = store.saveApprovedAlias("Rahul", "com.whatsapp", "WhatsApp", "Rahul Sharma", "rahul_s")
+        assertNotNull(store.findBySpokenName("rahul", "com.whatsapp"))
+        assertNull(store.findBySpokenName("rahul", "com.instagram.android"))
+        store.delete(saved.id)
+        assertNull(store.findBySpokenName("rahul", "com.whatsapp"))
+    }
+}

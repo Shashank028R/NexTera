@@ -74,6 +74,7 @@ enum class QuotaCategory {
     TEXT,
     ACTION,
     IMAGE,
+    AUDIO,
 }
 
 data class CategoryQuotaSnapshot(
@@ -99,9 +100,10 @@ data class QuotaDashboardState(
     val text: CategoryQuotaSnapshot = CategoryQuotaSnapshot(),
     val action: CategoryQuotaSnapshot = CategoryQuotaSnapshot(),
     val image: CategoryQuotaSnapshot = CategoryQuotaSnapshot(),
+    val audio: CategoryQuotaSnapshot = CategoryQuotaSnapshot(),
 ) {
     val latestError: String?
-        get() = listOf(image, action, text)
+        get() = listOf(audio, image, action, text)
             .filter { !it.isHealthy && !it.lastError.isNullOrBlank() }
             .maxByOrNull { it.lastUpdatedMs }
             ?.lastError
@@ -115,6 +117,7 @@ object RequestCounter {
     private const val KEY_TEXT_COUNT = "daily_text_count"
     private const val KEY_ACTION_COUNT = "daily_action_count"
     private const val KEY_IMAGE_COUNT = "daily_image_count"
+    private const val KEY_AUDIO_COUNT = "daily_audio_count"
 
     @Volatile
     private var delegate: DailyRequestCounter? = null
@@ -155,6 +158,7 @@ object RequestCounter {
             text = CategoryQuotaSnapshot(usedToday = if (isToday) prefs.getInt(KEY_TEXT_COUNT, 0) else 0),
             action = CategoryQuotaSnapshot(usedToday = if (isToday) prefs.getInt(KEY_ACTION_COUNT, 0) else 0),
             image = CategoryQuotaSnapshot(usedToday = if (isToday) prefs.getInt(KEY_IMAGE_COUNT, 0) else 0),
+            audio = CategoryQuotaSnapshot(usedToday = if (isToday) prefs.getInt(KEY_AUDIO_COUNT, 0) else 0),
         )
     }
 
@@ -174,13 +178,16 @@ object RequestCounter {
         val textN = if (prevDate == today) prefs?.getInt(KEY_TEXT_COUNT, 0) ?: 0 else 0
         val actionN = if (prevDate == today) prefs?.getInt(KEY_ACTION_COUNT, 0) ?: 0 else 0
         val imageN = if (prevDate == today) prefs?.getInt(KEY_IMAGE_COUNT, 0) ?: 0 else 0
+        val audioN = if (prevDate == today) prefs?.getInt(KEY_AUDIO_COUNT, 0) ?: 0 else 0
         val nextText = if (category == QuotaCategory.TEXT) textN + 1 else textN
         val nextAction = if (category == QuotaCategory.ACTION) actionN + 1 else actionN
         val nextImage = if (category == QuotaCategory.IMAGE) imageN + 1 else imageN
+        val nextAudio = if (category == QuotaCategory.AUDIO) audioN + 1 else audioN
         prefs?.edit()
             ?.putInt(KEY_TEXT_COUNT, nextText)
             ?.putInt(KEY_ACTION_COUNT, nextAction)
             ?.putInt(KEY_IMAGE_COUNT, nextImage)
+            ?.putInt(KEY_AUDIO_COUNT, nextAudio)
             ?.apply()
         _todayCount.value = total
         val cur = _dashboard.value
@@ -189,6 +196,7 @@ object RequestCounter {
             text = cur.text.copy(usedToday = nextText),
             action = cur.action.copy(usedToday = nextAction),
             image = cur.image.copy(usedToday = nextImage),
+            audio = cur.audio.copy(usedToday = nextAudio),
         )
     }
 
@@ -209,6 +217,7 @@ object RequestCounter {
             QuotaCategory.TEXT -> cur.copy(text = snapUpdate(cur.text))
             QuotaCategory.ACTION -> cur.copy(action = snapUpdate(cur.action))
             QuotaCategory.IMAGE -> cur.copy(image = snapUpdate(cur.image))
+            QuotaCategory.AUDIO -> cur.copy(audio = snapUpdate(cur.audio))
         }
     }
 

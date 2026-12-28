@@ -30,6 +30,8 @@ data class RawScreenNode(
     val isPassword: Boolean,
     val children: List<RawScreenNode> = emptyList(),
     val refTag: Int = -1,
+    val hintText: String? = null,
+    val isChecked: Boolean = false,
 )
 
 data class IndexedScreenDump(
@@ -52,11 +54,13 @@ data class ScreenNode(
     val className: String,
     val text: String? = null,
     val desc: String? = null,
+    val hint: String? = null,
     val bounds: List<Int>,
     val clickable: Boolean? = null,
     val editable: Boolean? = null,
     val scrollable: Boolean? = null,
     val password: Boolean? = null,
+    val checked: Boolean? = null,
 )
 
 @Serializable
@@ -190,14 +194,17 @@ class ScreenReader(
         if (!node.isVisible || !node.bounds.isValid) return false
         val hasText = !node.text.isNullOrBlank()
         val hasDesc = !node.contentDescription.isNullOrBlank()
-        return hasText || hasDesc || node.isClickable || node.isEditable || node.isScrollable || node.isPassword
+        val hasHint = !node.hintText.isNullOrBlank()
+        return hasText || hasDesc || hasHint || node.isClickable || node.isEditable || node.isScrollable || node.isPassword || node.isChecked
     }
 
     private fun toScreenNode(id: Int, raw: RawScreenNode): ScreenNode {
         val shortClass = raw.className.substringAfterLast('.').ifBlank { "View" }
         val sanitizedText: String?
         val sanitizedDesc: String?
+        val sanitizedHint: String?
         val passwordFlag: Boolean?
+        val checkedFlag: Boolean?
 
         if (raw.isPassword) {
             // Never output password field values or leak them via contentDescription.
@@ -205,14 +212,20 @@ class ScreenReader(
             val rawDesc = raw.contentDescription?.trim()
             val rawText = raw.text?.trim()
             sanitizedDesc = rawDesc?.takeIf { it.isNotEmpty() && it != rawText }?.let(::trimNodeText)
+            sanitizedHint = raw.hintText?.trim()?.takeIf { it.isNotEmpty() && it != rawText }?.let(::trimNodeText)
             passwordFlag = true
+            checkedFlag = null
         } else {
             val cleanText = raw.text?.trim()?.takeIf { it.isNotEmpty() }?.let(::trimNodeText)
             val cleanDesc = raw.contentDescription?.trim()?.takeIf { it.isNotEmpty() }?.let(::trimNodeText)
                 ?.takeIf { it != cleanText }
+            val cleanHint = raw.hintText?.trim()?.takeIf { it.isNotEmpty() }?.let(::trimNodeText)
+                ?.takeIf { it != cleanText && it != cleanDesc }
             sanitizedText = cleanText
             sanitizedDesc = cleanDesc
+            sanitizedHint = cleanHint
             passwordFlag = null
+            checkedFlag = if (raw.isChecked) true else null
         }
 
         return ScreenNode(
@@ -220,11 +233,13 @@ class ScreenReader(
             className = shortClass,
             text = sanitizedText,
             desc = sanitizedDesc,
+            hint = sanitizedHint,
             bounds = raw.bounds.toList(),
             clickable = if (raw.isClickable) true else null,
             editable = if (raw.isEditable) true else null,
             scrollable = if (raw.isScrollable) true else null,
             password = passwordFlag,
+            checked = checkedFlag,
         )
     }
 

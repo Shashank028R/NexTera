@@ -214,6 +214,9 @@ class Phase17Test {
         assertEquals(ApprovalRejectionReason.DEVICE_LOCKED, locked.rejectedReason)
 
         for (unclear in listOf("", "maybe", "allow me to check", "what did you say", "hello there", "send to bob")) {
+            val c2 = ctrl.startChallenge(messageConfirm())
+            ctrl.markReadoutFinished(c2.challengeId)
+            nowMs += 1_000L
             val res = ctrl.submitTranscript(
                 transcript = unclear,
                 source = TranscriptSource.LIVE_MIC,
@@ -222,6 +225,41 @@ class Phase17Test {
             )
             assertFalse("Expected non-approval for '$unclear'", res.approved)
             assertEquals(ApprovalRejectionReason.UNCLEAR_SPEECH, res.rejectedReason)
+            // Unclear speech MUST cancel the active challenge immediately.
+            assertNull(ctrl.activeChallenge())
+        }
+    }
+
+    @Test
+    fun supportsAllRequestedAllowPhrasesAndDeniesNegatedSend() {
+        var nowMs = 5_000L
+        val ctrl = VoiceApprovalController(clockMs = { nowMs })
+        for (phrase in listOf("allow", "send", "yes", "haan", "bhej do", "हाँ", "भेज दो")) {
+            val ch = ctrl.startChallenge(messageConfirm())
+            ctrl.markReadoutFinished(ch.challengeId)
+            nowMs += VoiceApprovalController.ECHO_GUARD_TAIL_MS + 100L
+            val res = ctrl.submitTranscript(
+                transcript = phrase,
+                source = TranscriptSource.LIVE_MIC,
+                isDeviceLocked = false,
+                isSpeakerPlaying = false,
+            )
+            assertTrue("Expected ALLOW for '$phrase'", res.approved)
+            assertEquals(SpokenDecision.ALLOW, res.decision)
+            assertNotNull(res.token)
+        }
+        for (deny in listOf("mat bhej", "nahi bhej", "no send", "cancel", "no")) {
+            val ch = ctrl.startChallenge(messageConfirm())
+            ctrl.markReadoutFinished(ch.challengeId)
+            nowMs += VoiceApprovalController.ECHO_GUARD_TAIL_MS + 100L
+            val res = ctrl.submitTranscript(
+                transcript = deny,
+                source = TranscriptSource.LIVE_MIC,
+                isDeviceLocked = false,
+                isSpeakerPlaying = false,
+            )
+            assertFalse("Expected DENY for '$deny'", res.approved)
+            assertEquals(SpokenDecision.DENY, res.decision)
         }
     }
 

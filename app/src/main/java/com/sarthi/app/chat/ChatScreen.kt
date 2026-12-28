@@ -5,15 +5,30 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import android.graphics.BitmapFactory
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import com.sarthi.app.R
 import com.sarthi.app.gemini.NanoBananaImageClient
+import com.sarthi.app.providers.AutoModelRouter
+import com.sarthi.app.providers.ChatModelTag
+import com.sarthi.app.tts.ChatAudioIntentParser
+import com.sarthi.app.tts.TtsAudioPlayerCard
+import com.sarthi.app.ui.NexTeraColors
+import com.sarthi.app.ui.NexTeraLineIcon
 import java.io.File
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,6 +39,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -80,8 +96,13 @@ fun ChatScreen(
     onSend: () -> Unit,
     onImagine: () -> Unit = {},
     onDoThis: () -> Unit,
+    onOpenPdfEditor: () -> Unit = {},
     onStop: () -> Unit,
     onStartVoice: () -> Unit,
+    onConfirmPaidModel: () -> Unit = {},
+    onDismissPaidModel: () -> Unit = {},
+    onApproveAlias: () -> Unit = {},
+    onDismissAlias: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -210,6 +231,24 @@ fun ChatScreen(
         }
     }
 
+    uiState.pendingPaidConfirm?.let { req ->
+        AlertDialog(
+            onDismissRequest = onDismissPaidModel,
+            title = { Text("Use paid provider?") },
+            text = {
+                Text(
+                    "NexTera wants to send this request to ${req.provider.displayName} (${req.model}), which is marked as paid.\n\nReason: ${req.reason}",
+                )
+            },
+            confirmButton = {
+                Button(onClick = onConfirmPaidModel) { Text("Allow once") }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissPaidModel) { Text("Cancel") }
+            },
+        )
+    }
+
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
@@ -234,26 +273,49 @@ fun ChatScreen(
                         onClick = { showModelMenu = true },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text(if (uiState.selectedModel.contains("lite")) "Lite" else "Flash")
+                        Text(AutoModelRouter.shortLabel(uiState.selectedModel))
                     }
                     DropdownMenu(
                         expanded = showModelMenu,
                         onDismissRequest = { showModelMenu = false },
                     ) {
                         DropdownMenuItem(
-                            text = { Text("gemini-3.5-flash-lite (Fast)") },
+                            text = { Text("Auto (Local → Lite → Flash)") },
+                            onClick = {
+                                onSelectModel(AutoModelRouter.AUTO_MODEL_ID)
+                                showModelMenu = false
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("gemini-3.5-flash-lite (Fast, Free)") },
                             onClick = {
                                 onSelectModel("gemini-3.5-flash-lite")
                                 showModelMenu = false
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("gemini-3.8-flash (Fallback / Deeper)") },
+                            text = { Text("gemini-3.8-flash (Stronger, Free)") },
                             onClick = {
                                 onSelectModel("gemini-3.8-flash")
                                 showModelMenu = false
                             },
                         )
+                        if (uiState.availableOpenAi) {
+                            DropdownMenuItem(
+                                text = { Text("gpt-4o-mini (OpenAI • Paid)") },
+                                onClick = {
+                                    onSelectModel("gpt-4o-mini")
+                                    showModelMenu = false
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("gpt-4o (OpenAI • Paid)") },
+                                onClick = {
+                                    onSelectModel("gpt-4o")
+                                    showModelMenu = false
+                                },
+                            )
+                        }
                     }
                 },
             )
@@ -266,6 +328,29 @@ fun ChatScreen(
                 .padding(bottom = contentPadding.calculateBottomPadding())
                 .imePadding(),
         ) {
+            uiState.pendingAliasOffer?.let { offer ->
+                Surface(
+                    color = Color(0xFF141418),
+                    border = BorderStroke(1.dp, NexTeraColors.BorderStrong),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "Remember \"${offer.spokenName}\" = ${offer.chatDisplayName} (${offer.appLabel})?",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onDismissAlias) { Text("No") }
+                        TextButton(onClick = onApproveAlias) { Text("Remember", color = NexTeraColors.IndicatorGreen) }
+                    }
+                }
+            }
+
             uiState.statusNotice?.let { notice ->
                 Surface(
                     color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -300,6 +385,7 @@ fun ChatScreen(
                 items(messages, key = { it.id }) { msg ->
                     val isUser = msg.role == "user"
                     val isTask = msg.role == "task"
+                    val (modelBadge, displayText) = remember(msg.text) { ChatModelTag.strip(msg.text) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
@@ -316,21 +402,35 @@ fun ChatScreen(
                             modifier = Modifier.fillMaxWidth(if (isUser) 0.85f else 0.94f),
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
-                                if (msg.source == "voice" || msg.hasImage || isTask) {
+                                val headerText = buildString {
+                                    if (msg.source == "voice") append("Voice ")
+                                    if (msg.hasImage) append("Image ")
+                                    if (isTask) append("Task ")
+                                    if (!modelBadge.isNullOrBlank() && !isUser) {
+                                        if (isNotEmpty()) append("• ")
+                                        append(modelBadge)
+                                    }
+                                }.trim()
+                                if (headerText.isNotEmpty()) {
                                     Text(
-                                        text = buildString {
-                                            if (msg.source == "voice") append("🎤 Voice ")
-                                            if (msg.hasImage) append("📷 Image ")
-                                            if (isTask) append("⚙ Task ")
-                                        }.trim(),
+                                        text = headerText,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                 }
                                 if (msg.role == "model") {
-                                    val imgPayload = NanoBananaImageClient.parseChatMessageImage(msg.text)
-                                    if (imgPayload != null) {
+                                    val audioPayload = ChatAudioIntentParser.parseChatMessage(displayText)
+                                    val imgPayload = NanoBananaImageClient.parseChatMessageImage(displayText)
+                                    if (audioPayload != null) {
+                                        val (wavPath, audioLabel) = audioPayload
+                                        val wavFile = remember(wavPath) { File(wavPath) }
+                                        TtsAudioPlayerCard(
+                                            wavFile = wavFile,
+                                            title = audioLabel.ifBlank { "Audio reply" },
+                                            subtitle = "Gemini TTS • WAV",
+                                        )
+                                    } else if (imgPayload != null) {
                                         val (imgPath, caption) = imgPayload
                                         val imgFile = remember(imgPath) { File(imgPath) }
                                         val bmp = remember(imgPath) {
@@ -370,10 +470,10 @@ fun ChatScreen(
                                             }
                                         }
                                     } else {
-                                        MarkdownTextContent(msg.text)
+                                        MarkdownTextContent(displayText)
                                     }
                                 } else {
-                                    Text(msg.text, style = MaterialTheme.typography.bodyMedium)
+                                    Text(displayText, style = MaterialTheme.typography.bodyMedium)
                                 }
                             }
                         }
@@ -394,68 +494,135 @@ fun ChatScreen(
                 }
             }
 
-            // Composer bar
+            // Monochrome pill-shaped composer (grows up to 5 lines, Attach & Mic inside, crisp Send/Stop circle)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Bottom,
                 ) {
-                    OutlinedTextField(
-                        value = uiState.inputText,
-                        onValueChange = onInputChanged,
-                        placeholder = { Text("Message or task…") },
-                        maxLines = 3,
+                    Surface(
                         modifier = Modifier.weight(1f),
-                    )
-                    if (uiState.isGenerating || uiState.isTaskRunning) {
-                        Button(onClick = onStop) { Text("Stop") }
-                    } else {
-                        Button(
-                            onClick = onSend,
-                            enabled = uiState.inputText.isNotBlank(),
-                        ) { Text("Send") }
+                        shape = RoundedCornerShape(28.dp),
+                        color = Color(0xE6121215),
+                        border = BorderStroke(1.dp, NexTeraColors.BorderStrong),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    photoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                NexTeraLineIcon(
+                                    iconRes = R.drawable.ic_line_paperclip,
+                                    contentDescription = "Attach image",
+                                    tint = Color.White,
+                                    size = 20.dp,
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(vertical = 13.dp, horizontal = 2.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (uiState.inputText.isEmpty()) {
+                                    Text(
+                                        text = "Message NexTera…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = NexTeraColors.TextMuted,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = uiState.inputText,
+                                    onValueChange = onInputChanged,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
+                                    cursorBrush = SolidColor(Color.White),
+                                    minLines = 1,
+                                    maxLines = 5,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+
+                            IconButton(
+                                onClick = onStartVoice,
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                NexTeraLineIcon(
+                                    iconRes = R.drawable.ic_line_mic,
+                                    contentDescription = "Start voice",
+                                    tint = Color.White,
+                                    size = 20.dp,
+                                )
+                            }
+                        }
+                    }
+
+                    val busy = uiState.isGenerating || uiState.isTaskRunning
+                    FilledIconButton(
+                        onClick = { if (busy) onStop() else onSend() },
+                        enabled = busy || uiState.inputText.isNotBlank(),
+                        shape = CircleShape,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = if (busy) NexTeraColors.IndicatorRed else Color.White,
+                            contentColor = if (busy) Color.White else Color.Black,
+                            disabledContainerColor = Color(0xFF27272A),
+                            disabledContentColor = Color(0xFF71717A),
+                        ),
+                        modifier = Modifier.size(52.dp),
+                    ) {
+                        NexTeraLineIcon(
+                            iconRes = if (busy) R.drawable.ic_line_stop else R.drawable.ic_line_send,
+                            contentDescription = if (busy) "Stop" else "Send",
+                            tint = if (busy) Color.White else if (uiState.inputText.isNotBlank()) Color.Black else Color(0xFF71717A),
+                            size = 20.dp,
+                        )
                     }
                 }
+
+                // Compact quick-mode pills below the composer
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedButton(
-                        onClick = {
-                            photoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) { Text("Photo", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
-                    OutlinedButton(
                         onClick = onImagine,
                         enabled = uiState.inputText.isNotBlank() && !uiState.isGenerating,
+                        border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
-                    ) { Text("Imagine", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
-                    OutlinedButton(
-                        onClick = onStartVoice,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) { Text("Voice", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+                    ) { Text("Imagine", color = Color.White, maxLines = 1, style = MaterialTheme.typography.labelMedium) }
                     OutlinedButton(
                         onClick = onDoThis,
                         enabled = uiState.inputText.isNotBlank() && !uiState.isTaskRunning,
+                        border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
-                    ) { Text("Do this", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+                    ) { Text("Do this", color = Color.White, maxLines = 1, style = MaterialTheme.typography.labelMedium) }
+                    OutlinedButton(
+                        onClick = onOpenPdfEditor,
+                        border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+                        modifier = Modifier
+                            .weight(0.75f)
+                            .heightIn(min = 48.dp),
+                    ) { Text("PDF", color = Color.White, maxLines = 1, style = MaterialTheme.typography.labelMedium) }
                 }
             }
         }

@@ -463,20 +463,26 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
         }
     }
 
-    override fun performCall(number: String, displayName: String?): ActionResult {
+    override fun performCall(number: String, displayName: String?, speakerphone: Boolean): ActionResult {
         val label = displayName?.takeIf { it.isNotBlank() } ?: number
         val canCallDirectly = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.CALL_PHONE,
         ) == PackageManager.PERMISSION_GRANTED
         val telUri = Uri.parse("tel:${Uri.encode(number)}")
+        val speakerSuffix = if (speakerphone) " on speaker" else ""
         return if (canCallDirectly) {
             runCatching {
                 val callIntent = Intent(Intent.ACTION_CALL, telUri)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .apply {
+                        if (speakerphone) {
+                            putExtra(android.telecom.TelecomManager.EXTRA_START_CALL_WITH_SPEAKERPHONE, true)
+                        }
+                    }
                 startActivity(callIntent)
-                Log.i(TAG, "Placed call via ACTION_CALL")
-                ActionResult.Success("Calling $label")
+                Log.i(TAG, "Placed call via ACTION_CALL speakerphone=$speakerphone")
+                ActionResult.Success("Calling $label$speakerSuffix")
             }.getOrElse { error ->
                 ActionResult.Error("Failed to place call: ${error.message ?: error.javaClass.simpleName}")
             }
@@ -484,9 +490,14 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             runCatching {
                 val dialIntent = Intent(Intent.ACTION_DIAL, telUri)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .apply {
+                        if (speakerphone) {
+                            putExtra(android.telecom.TelecomManager.EXTRA_START_CALL_WITH_SPEAKERPHONE, true)
+                        }
+                    }
                 startActivity(dialIntent)
-                Log.i(TAG, "Opened dialer via ACTION_DIAL (CALL_PHONE not granted)")
-                ActionResult.Success("Opened dialer for $label. Grant Phone permission in NexTera for direct calling.")
+                Log.i(TAG, "Opened dialer via ACTION_DIAL (CALL_PHONE not granted) speakerphone=$speakerphone")
+                ActionResult.Success("Opened dialer for $label$speakerSuffix. Grant Phone permission in NexTera for direct calling.")
             }.getOrElse { error ->
                 ActionResult.Error("Failed to open dialer: ${error.message ?: error.javaClass.simpleName}")
             }
@@ -962,6 +973,8 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             isPassword = node.isPassword,
             children = children,
             refTag = tag,
+            hintText = runCatching { node.hintText?.toString() }.getOrNull(),
+            isChecked = runCatching { node.isChecked }.getOrDefault(false),
         )
     }
 
@@ -1274,6 +1287,26 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
         fun resolveContactForLive(query: String): com.sarthi.app.access.ContactLookupResult =
             instance?.resolveContact(query)
                 ?: com.sarthi.app.access.ContactLookupResult.PermissionMissing("AccessibilityService is not connected.")
+
+        /**
+         * Requests explicit user approval for a message (SMS / Notification Quick Reply)
+         * using the exact same SafetyOverlayManager card and single-use token validation.
+         */
+        suspend fun requestMessageApproval(
+            confirm: SafetyDecision.Confirm,
+        ): Boolean {
+            val service = instance ?: return false
+            if (!service::overlayManager.isInitialized) return false
+            _pendingConfirmNotice.value = service.buildConfirmNotice(confirm)
+            return try {
+                val token = service.overlayManager.requestConfirmationToken(confirm)
+                token != null && service.overlayManager.validateApprovalToken(token, confirm.fingerprint)
+            } finally {
+                _pendingConfirmNotice.value = null
+            }
+        }
+
+        fun readCurrentScreenJson(): String? = instance?.readScreenJson()
 
         suspend fun executeAction(action: AgentAction): ActionResult {
             val service = instance

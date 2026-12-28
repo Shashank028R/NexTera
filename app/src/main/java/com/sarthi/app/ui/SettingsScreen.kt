@@ -115,6 +115,14 @@ fun SettingsScreen(
     onClearTempFiles: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
     onClearHistory: () -> Unit = {},
+    onOpenProfile: () -> Unit = {},
+    onOpenCustomInstructions: () -> Unit = {},
+    onOpenSetupGuide: () -> Unit = {},
+    onOpenPrivacy: () -> Unit = {},
+    onOpenAbout: () -> Unit = {},
+    historyRecallEnabled: Boolean = true,
+    onToggleHistoryRecall: (Boolean) -> Unit = {},
+    onClearAllHistory: () -> Unit = {},
     onBack: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -168,12 +176,13 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showClearHistoryDialog = false },
             containerColor = Color(0xFF0C0C0F),
-            title = { Text("Delete all task history?") },
-            text = { Text("This permanently removes recorded tasks from this device.") },
+            title = { Text("Delete all history?") },
+            text = { Text("This permanently deletes chats, voice transcripts, and task history from this device.") },
             confirmButton = {
                 TextButton(
                     onClick = {
                         showClearHistoryDialog = false
+                        onClearAllHistory()
                         onClearHistory()
                     },
                 ) { Text("Delete", color = NexTeraColors.IndicatorRed) }
@@ -407,11 +416,30 @@ fun SettingsScreen(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("History recall (AI search)", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                        Text(
+                            "Lets Voice search past chats, voice transcripts & tasks locally (passwords/OTPs filtered).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NexTeraColors.TextSecondary,
+                        )
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = historyRecallEnabled,
+                        onCheckedChange = onToggleHistoryRecall,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     QuotaMiniCol("Text", quotaDashboard.text.usedToday, quotaDashboard.text.statusLabel, quotaDashboard.text.isHealthy, Modifier.weight(1f))
                     QuotaMiniCol("Actions", quotaDashboard.action.usedToday, quotaDashboard.action.statusLabel, quotaDashboard.action.isHealthy, Modifier.weight(1f))
                     QuotaMiniCol("Images", quotaDashboard.image.usedToday, quotaDashboard.image.statusLabel, quotaDashboard.image.isHealthy, Modifier.weight(1f))
+                    QuotaMiniCol("Audio", quotaDashboard.audio.usedToday, quotaDashboard.audio.statusLabel, quotaDashboard.audio.isHealthy, Modifier.weight(1f))
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -437,6 +465,13 @@ fun SettingsScreen(
         }
 
         // Collapsible Advanced AI & Providers
+        ToolRowCard(
+            iconRes = R.drawable.ic_line_chat,
+            title = "Custom instructions",
+            subtitle = "Add, edit, disable or delete your personal prompt preferences",
+            onClick = onOpenCustomInstructions,
+        )
+
         CollapsibleSection(
             title = "Advanced AI & providers",
             subtitle = "Multi-provider keys, Cloudflare images, planner models & thinking",
@@ -507,20 +542,38 @@ fun SettingsScreen(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         OutlinedButton(
-                            onClick = { onPlannerModelChanged("gemini-3.8-flash") },
+                            onClick = { onPlannerModelChanged("auto") },
+                            border = BorderStroke(
+                                1.dp,
+                                if (uiState.plannerModel == "auto") Color.White else NexTeraColors.BorderSubtle,
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp),
-                        ) { Text("3.8 Flash") }
+                        ) { Text("Auto", maxLines = 1) }
+                        OutlinedButton(
+                            onClick = { onPlannerModelChanged("gemini-3.8-flash") },
+                            border = BorderStroke(
+                                1.dp,
+                                if (uiState.plannerModel == "gemini-3.8-flash") Color.White else NexTeraColors.BorderSubtle,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                        ) { Text("3.8 Flash", maxLines = 1) }
                         OutlinedButton(
                             onClick = { onPlannerModelChanged("gemini-3.5-flash-lite") },
+                            border = BorderStroke(
+                                1.dp,
+                                if (uiState.plannerModel == "gemini-3.5-flash-lite") Color.White else NexTeraColors.BorderSubtle,
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp),
-                        ) { Text("3.5 Lite") }
+                        ) { Text("3.5 Lite", maxLines = 1) }
                     }
                     Button(
                         onClick = onSaveModels,
@@ -727,6 +780,104 @@ fun SettingsScreen(
 
         // 5. DATA
         SectionHeaderText("Data")
+        val aliasStore = remember(context) { com.sarthi.app.refine.ChatAliasStore.create(context) }
+        var aliases by remember { mutableStateOf(aliasStore.loadAll()) }
+        var aliasesExpanded by remember { mutableStateOf(false) }
+        CollapsibleSection(
+            title = "Saved chat aliases",
+            subtitle = "${aliases.size} remembered chat shortcut(s) (tap to manage or delete)",
+            expanded = aliasesExpanded,
+            onToggle = {
+                aliasesExpanded = !aliasesExpanded
+                if (aliasesExpanded) aliases = aliasStore.loadAll()
+            },
+        ) {
+            if (aliases.isEmpty()) {
+                Text(
+                    "No saved chat aliases yet. NexTera only remembers a choice after you agree.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NexTeraColors.TextSecondary,
+                )
+            } else {
+                for (a in aliases) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("\"${a.spokenName}\" → ${a.chatDisplayName}", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                            Text(
+                                "${a.appLabel}${if (a.username.isNotBlank()) " • @${a.username}" else ""}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NexTeraColors.TextSecondary,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                aliasStore.delete(a.id)
+                                aliases = aliasStore.loadAll()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("Delete", color = NexTeraColors.IndicatorRed) }
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        aliasStore.clearAll()
+                        aliases = emptyList()
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text("Clear all saved aliases") }
+            }
+        }
+        val formAnswerStore = remember(context) { com.sarthi.app.formfill.FormAnswerStore.create(context) }
+        var formAnswers by remember { mutableStateOf(formAnswerStore.loadAll()) }
+        var formAnswersExpanded by remember { mutableStateOf(false) }
+        CollapsibleSection(
+            title = "Saved form answers",
+            subtitle = "${formAnswers.size} opt-in answer(s) (no passwords or gov IDs ever stored)",
+            expanded = formAnswersExpanded,
+            onToggle = {
+                formAnswersExpanded = !formAnswersExpanded
+                if (formAnswersExpanded) formAnswers = formAnswerStore.loadAll()
+            },
+        ) {
+            if (formAnswers.isEmpty()) {
+                Text(
+                    "No saved form answers yet. NexTera only saves non-sensitive answers when you agree.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NexTeraColors.TextSecondary,
+                )
+            } else {
+                for ((key, value) in formAnswers.entries.sortedBy { it.key }) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(key.replace('_', ' '), style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                            Text(value, style = MaterialTheme.typography.labelSmall, color = NexTeraColors.TextSecondary)
+                        }
+                        TextButton(
+                            onClick = {
+                                formAnswerStore.delete(key)
+                                formAnswers = formAnswerStore.loadAll()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("Delete", color = NexTeraColors.IndicatorRed) }
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        formAnswerStore.clearAll()
+                        formAnswers = emptyMap()
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text("Clear all saved answers") }
+            }
+        }
         CollapsibleSection(
             title = "Local knowledge base",
             subtitle = "${uiState.knowledgeEntries.size} saved entries (on-device only)",
@@ -809,6 +960,24 @@ fun SettingsScreen(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("History recall (AI search)", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                        Text(
+                            "Lets Voice search past chats, voice transcripts & tasks locally (passwords/OTPs filtered).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NexTeraColors.TextSecondary,
+                        )
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = historyRecallEnabled,
+                        onCheckedChange = onToggleHistoryRecall,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedButton(
@@ -825,6 +994,34 @@ fun SettingsScreen(
                     ) { Text("Clear history", color = NexTeraColors.IndicatorRed) }
                 }
             }
+        }
+        // 6. Account, Guide & About links
+        SectionHeaderText("Info & guide")
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToolRowCard(
+                iconRes = R.drawable.ic_line_settings,
+                title = "Local Profile",
+                subtitle = "Optional encrypted notes — never sent to AI or backed up",
+                onClick = onOpenProfile,
+            )
+            ToolRowCard(
+                iconRes = R.drawable.ic_line_play,
+                title = "Setup guide",
+                subtitle = "API keys, costs, test button, and Android 14+ restricted settings",
+                onClick = onOpenSetupGuide,
+            )
+            ToolRowCard(
+                iconRes = R.drawable.ic_line_shield,
+                title = "Privacy policy",
+                subtitle = "Data sent to AI providers, free-tier terms, and permissions",
+                onClick = onOpenPrivacy,
+            )
+            ToolRowCard(
+                iconRes = R.drawable.ic_line_tools,
+                title = "About NexTera",
+                subtitle = "Version, developer info, GitHub, and signing certificate SHA-256",
+                onClick = onOpenAbout,
+            )
         }
         Spacer(modifier = Modifier.height(6.dp))
     }

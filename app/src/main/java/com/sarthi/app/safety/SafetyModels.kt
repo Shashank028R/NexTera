@@ -35,7 +35,7 @@ sealed class AgentAction {
     data class OpenApp(val name: String) : AgentAction()
     data class OpenSettings(val page: String) : AgentAction()
     data class WebSearch(val query: String) : AgentAction()
-    data class CallContact(val target: String) : AgentAction()
+    data class CallContact(val target: String, val speakerphone: Boolean = false) : AgentAction()
     data class Wait(val ms: Long) : AgentAction()
     data class AskUser(val question: String) : AgentAction()
     data class Done(val summary: String) : AgentAction()
@@ -58,7 +58,7 @@ sealed class AgentAction {
         is OpenApp -> "Open app \"$name\""
         is OpenSettings -> "Open Settings ($page)"
         is WebSearch -> "Search web for \"$query\""
-        is CallContact -> "Call \"$target\""
+        is CallContact -> if (speakerphone) "Call \"$target\" on speaker" else "Call \"$target\""
         is Wait -> "Wait ${ms}ms"
         is AskUser -> "Ask user"
         is Done -> "Finish task"

@@ -60,6 +60,7 @@ data class JobModelConfig(
     }
 
     companion object {
+        const val AUTO_MODEL_ID = AutoModelRouter.AUTO_MODEL_ID
         const val DEFAULT_VOICE_MODEL = "gemini-3.8-live"
         const val DEFAULT_PLANNER_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_CHAT_MODEL = "gemini-3.5-flash-lite"
@@ -91,6 +92,7 @@ data class JobModelConfig(
                 ProviderType.GEMINI -> GEMINI_TEXT_MODELS
                 ProviderType.OPENAI -> OPENAI_TEXT_MODELS
             }
+            if (AutoModelRouter.isAuto(requestedModel)) return catalog
             return buildList {
                 add(requestedModel)
                 for (m in catalog) {

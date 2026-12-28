@@ -220,7 +220,7 @@ fun ProviderSettingsSection(
                     options = JobModelConfig.GEMINI_VOICE_MODELS,
                     onSelect = { onSelectJobModel(JobRole.VOICE, it) },
                 )
-                val allTextModels = JobModelConfig.GEMINI_TEXT_MODELS + JobModelConfig.OPENAI_TEXT_MODELS
+                val allTextModels = listOf(JobModelConfig.AUTO_MODEL_ID) + JobModelConfig.GEMINI_TEXT_MODELS + JobModelConfig.OPENAI_TEXT_MODELS
                 for (job in listOf(JobRole.PLANNER, JobRole.CHAT, JobRole.RESEARCH)) {
                     JobModelPickerRow(
                         job = job,
@@ -247,29 +247,39 @@ private fun JobModelPickerRow(
             style = MaterialTheme.typography.labelMedium,
             color = NexTeraColors.TextPrimary,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            for (model in options) {
-                val active = model == selectedModel
-                val shortLabel = when (model) {
-                    "gemini-3.5-flash-lite" -> "3.5 Lite"
-                    "gemini-3.8-flash" -> "3.8 Flash"
-                    "gemini-3.8-live" -> "3.8 Live"
-                    else -> model
-                }
-                OutlinedButton(
-                    onClick = { onSelect(model) },
-                    border = BorderStroke(1.dp, if (active) Color.White else NexTeraColors.BorderSubtle),
-                    modifier = Modifier.weight(1f),
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            options.chunked(3).forEach { rowOptions ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        shortLabel,
-                        maxLines = 1,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (active) Color.White else NexTeraColors.TextSecondary,
-                    )
+                    for (model in rowOptions) {
+                        val active = model == selectedModel
+                        val shortLabel = when (model) {
+                            JobModelConfig.AUTO_MODEL_ID -> "Auto"
+                            "gemini-3.5-flash-lite" -> "3.5 Lite"
+                            "gemini-3.8-flash" -> "3.8 Flash"
+                            "gemini-3.8-live" -> "3.8 Live"
+                            "gpt-4o-mini" -> "4o-mini"
+                            "gpt-4o" -> "GPT-4o"
+                            else -> model
+                        }
+                        OutlinedButton(
+                            onClick = { onSelect(model) },
+                            border = BorderStroke(1.dp, if (active) Color.White else NexTeraColors.BorderSubtle),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                shortLabel,
+                                maxLines = 1,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) Color.White else NexTeraColors.TextSecondary,
+                            )
+                        }
+                    }
+                    repeat(3 - rowOptions.size) {
+                        Box(modifier = Modifier.weight(1f))
+                    }
                 }
             }
         }

@@ -1,8 +1,11 @@
 package com.sarthi.app.notifications
 
 import android.app.Notification
+import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.os.Bundle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.util.Log
@@ -11,6 +14,7 @@ import com.sarthi.app.safety.SharedPreferencesBlockedPackagesStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 
 /**
  * Optional NotificationListenerService enabled by the user in Android Settings > Notification Access.
@@ -128,6 +132,91 @@ class NexTeraNotificationListenerService : NotificationListenerService() {
                 message = "Read ${result.visibleCount} notifications (${result.hiddenProtectedCount} protected hidden)",
                 data = result.json,
             )
+        }
+
+        data class QuickReplyTarget(
+            val key: String,
+            val packageName: String,
+            val appLabel: String,
+            val senderTitle: String,
+            val action: Notification.Action,
+        )
+
+        /**
+         * Finds active notifications with RemoteInput quick-reply actions matching [senderQuery].
+         * Strictly excludes blocked banking/UPI/password-manager apps and this app itself.
+         */
+        fun findQuickReplyTargets(
+            context: Context,
+            senderQuery: String,
+            packageFilter: Set<String>? = null,
+        ): List<QuickReplyTarget> {
+            val service = instance ?: return emptyList()
+            val cleanQuery = senderQuery.trim().lowercase(Locale.ROOT)
+            if (cleanQuery.isEmpty()) return emptyList()
+            val blocked = SharedPreferencesBlockedPackagesStore.create(context).getBlockedPackages()
+            val active = runCatching { service.activeNotifications }.getOrNull() ?: return emptyList()
+            val pm = context.packageManager
+
+            val matches = mutableListOf<QuickReplyTarget>()
+            for (sbn in active) {
+                val pkg = sbn.packageName.orEmpty()
+                if (pkg.isEmpty() || pkg == context.packageName || pkg in blocked) continue
+                if (packageFilter != null && pkg !in packageFilter) continue
+                val n = sbn.notification ?: continue
+                if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) continue
+                val title = n.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+                if (title.isEmpty()) continue
+                val titleLower = title.lowercase(Locale.ROOT)
+                if (!titleLower.contains(cleanQuery)) continue
+
+                val replyAction = n.actions?.firstOrNull { act ->
+                    val inputs = act.remoteInputs
+                    act.actionIntent != null && !inputs.isNullOrEmpty() && inputs.any { it.resultKey != null }
+                } ?: continue
+
+                val appLabel = runCatching {
+                    pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+                }.getOrDefault(pkg)
+                matches.add(
+                    QuickReplyTarget(
+                        key = sbn.key,
+                        packageName = pkg,
+                        appLabel = appLabel,
+                        senderTitle = title,
+                        action = replyAction,
+                    ),
+                )
+            }
+            // Prefer exact title matches if present.
+            val exact = matches.filter { it.senderTitle.lowercase(Locale.ROOT) == cleanQuery }
+            return if (exact.isNotEmpty()) exact else matches
+        }
+
+        /**
+         * Dispatches a RemoteInput quick reply via the notification's own PendingIntent.
+         * Never logs message text.
+         */
+        fun sendQuickReply(
+            context: Context,
+            target: QuickReplyTarget,
+            replyText: String,
+        ): ActionResult {
+            val remoteInputs = target.action.remoteInputs ?: return ActionResult.Error("Quick reply has no input field.")
+            val intent = Intent()
+            val bundle = Bundle()
+            for (input in remoteInputs) {
+                val key = input.resultKey ?: continue
+                bundle.putCharSequence(key, replyText)
+            }
+            RemoteInput.addResultsToIntent(remoteInputs, intent, bundle)
+            return runCatching {
+                target.action.actionIntent.send(context, 0, intent)
+                Log.i(TAG, "Sent notification quick reply via ${target.packageName} (delivery unverified)")
+                ActionResult.Success("Sent quick reply to ${target.senderTitle} via ${target.appLabel}.")
+            }.getOrElse { err ->
+                ActionResult.Error("Quick reply failed: ${err.message ?: err.javaClass.simpleName}")
+            }
         }
     }
 }

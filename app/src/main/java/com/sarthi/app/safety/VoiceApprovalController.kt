@@ -361,7 +361,8 @@ class VoiceApprovalController(
             }
 
             SpokenDecision.UNCLEAR -> {
-                // Unclear speech = NO (never approves).
+                // Unclear speech cancels immediately (never approves or stays silently open).
+                resolveLocked(approved = false, token = null)
                 VoiceTranscriptResult(
                     handled = true,
                     decision = SpokenDecision.UNCLEAR,
@@ -433,18 +434,30 @@ class VoiceApprovalController(
         )
 
         private val ALLOWED_AFFIRMATION_WORDS = setOf(
-            "allow", "yes", "ok", "okay", "haan", "ha", "please", "it",
-            "अलाउ", "अनुमति", "हाँ", "हां", "दें",
+            "allow", "send", "yes", "ok", "okay", "haan", "ha", "bhej", "do", "please", "it",
+            "kar", "karo", "now", "call",
+            "अलाउ", "अनुमति", "हाँ", "हां", "भेज", "दो", "करो", "दें",
         )
 
-        private val ALLOW_TRIGGERS = setOf("allow", "अलाउ", "अनुमति")
+        private val ALLOW_TRIGGERS = setOf(
+            "allow", "send", "yes", "haan", "ha", "bhej",
+            "अलाउ", "अनुमति", "हाँ", "हां", "भेज",
+        )
+
+        fun isLikelyDeny(raw: String): Boolean {
+            val cleaned = raw.lowercase(Locale.ROOT)
+                .replace(Regex("""[^\p{L}\p{M}\p{N}\s']"""), " ")
+                .trim()
+            if (cleaned.isEmpty()) return false
+            return cleaned.split(Regex("""\s+""")).any { it in DENY_WORDS }
+        }
 
         /**
          * Strict parser:
          * - Any negation word anywhere -> DENY.
-         * - Only short (<= 3 words) clean phrases containing "allow" (or Hindi equivalent)
-         *   with zero uncertainty words -> ALLOW.
-         * - Everything else -> UNCLEAR (never approves).
+         * - Only short (<= 3 words) clean phrases containing "allow", "send", "yes", "haan",
+         *   or "bhej do" (or Hindi equivalents) with zero uncertainty words -> ALLOW.
+         * - Everything else -> UNCLEAR (cancels immediately, never approves).
          */
         fun classifySpokenDecision(raw: String): SpokenDecision {
             val cleaned = raw.lowercase(Locale.ROOT)

@@ -322,11 +322,11 @@ class GeminiRestClient(
         fallbackModel: String,
         systemInstruction: String,
         contents: JsonArray,
-    ): kotlinx.coroutines.flow.Flow<StreamChatEvent> = kotlinx.coroutines.flow.flow {
+    ): kotlinx.coroutines.flow.Flow<StreamChatEvent> = kotlinx.coroutines.flow.channelFlow {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
-            emit(StreamChatEvent.Error("API key is not configured."))
-            return@flow
+            send(StreamChatEvent.Error("API key is not configured."))
+            return@channelFlow
         }
 
         val payload = buildJsonObject {
@@ -346,9 +346,9 @@ class GeminiRestClient(
             }
         }
 
-        val first = runSseStream(trimmedKey, model, payload) { chunk -> emit(StreamChatEvent.Delta(chunk)) }
+        val first = runSseStream(trimmedKey, model, payload) { chunk -> send(StreamChatEvent.Delta(chunk)) }
         if (first.shouldFallback && fallbackModel.isNotBlank() && fallbackModel != model) {
-            emit(StreamChatEvent.ModelSwitched(fallbackModel, first.errorMessage ?: "Fallback triggered"))
+            send(StreamChatEvent.ModelSwitched(fallbackModel, first.errorMessage ?: "Fallback triggered"))
             val fbPayload = buildJsonObject {
                 putJsonObject("systemInstruction") {
                     putJsonArray("parts") {
@@ -365,16 +365,16 @@ class GeminiRestClient(
                     }
                 }
             }
-            val second = runSseStream(trimmedKey, fallbackModel, fbPayload) { chunk -> emit(StreamChatEvent.Delta(chunk)) }
+            val second = runSseStream(trimmedKey, fallbackModel, fbPayload) { chunk -> send(StreamChatEvent.Delta(chunk)) }
             if (second.errorMessage != null) {
-                emit(StreamChatEvent.Error(second.errorMessage))
+                send(StreamChatEvent.Error(second.errorMessage))
             } else {
-                emit(StreamChatEvent.Completed(second.fullText, fallbackModel))
+                send(StreamChatEvent.Completed(second.fullText, fallbackModel))
             }
         } else if (first.errorMessage != null) {
-            emit(StreamChatEvent.Error(first.errorMessage))
+            send(StreamChatEvent.Error(first.errorMessage))
         } else {
-            emit(StreamChatEvent.Completed(first.fullText, model))
+            send(StreamChatEvent.Completed(first.fullText, model))
         }
     }
 

@@ -29,11 +29,31 @@ class ProviderRouter(
         alreadyExecutedActionKeys: Set<String> = emptySet(),
         confirmPaidSwitch: suspend (from: ProviderType, to: ProviderType, model: String) -> Boolean = { _, _, _ -> false },
     ): RoutedResult {
-        val primaryModel = modelConfig.modelFor(job)
+        val configuredModel = modelConfig.modelFor(job)
+        val resolvedAuto = if (job != JobRole.VOICE && AutoModelRouter.isAuto(configuredModel)) {
+            val lastUserText = messages.lastOrNull { it.role == "user" }?.text.orEmpty()
+            val hasImage = messages.any { !it.imageBase64.isNullOrBlank() }
+            val configuredProviders = ProviderType.entries.mapNotNull { provider ->
+                keyManager.activeKeyFor(provider)?.let { (entry, _) ->
+                    ConfiguredProviderInfo(provider = provider, isPaid = entry.isPaid)
+                }
+            }
+            AutoModelRouter.route(
+                selectedModel = configuredModel,
+                input = lastUserText,
+                isPlanningOrResearchOrTask = (job == JobRole.PLANNER || job == JobRole.RESEARCH),
+                hasImage = hasImage,
+                isVoice = false,
+                configuredProviders = configuredProviders,
+            )
+        } else {
+            null
+        }
+        val primaryModel = resolvedAuto?.model ?: configuredModel
         val primaryProvider = if (job == JobRole.VOICE) {
             ProviderType.GEMINI // Voice stays strictly on Gemini Live.
         } else {
-            JobModelConfig.providerForModel(primaryModel)
+            resolvedAuto?.provider ?: JobModelConfig.providerForModel(primaryModel)
         }
 
         val providerOrder = buildList {

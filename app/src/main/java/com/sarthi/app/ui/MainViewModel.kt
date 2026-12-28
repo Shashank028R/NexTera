@@ -35,11 +35,18 @@ enum class SarthiScreen {
     RESEARCH,
     FILES,
     IMAGES,
+    VOICE_STUDIO,
+    PDF_EDITOR,
     ROUTINES,
     REMINDERS,
     EXTRAS,
     SETTINGS,
     HISTORY,
+    ABOUT,
+    PROFILE,
+    SETUP_GUIDE,
+    PRIVACY,
+    CUSTOM_INSTRUCTIONS,
 }
 
 sealed interface KeyStatusBanner {
@@ -68,6 +75,7 @@ data class MainUiState(
     val knowledgeKeyInput: String = "",
     val knowledgeValueInput: String = "",
     val latestResultCard: ResultCard? = null,
+    val voiceStudioPrefillScript: String = "",
 )
 
 data class ModelSettings(
@@ -86,6 +94,8 @@ class MainViewModel(
     private val interruptChecker: InterruptChecker? = null,
     private val loadModelConfig: () -> ModelSettings = { ModelSettings() },
     private val saveModelConfig: (ModelSettings) -> Unit = { },
+    private val loadCustomInstructions: () -> String = { "" },
+    private val fastActionHandler: (suspend (String) -> com.sarthi.app.fastactions.FastActionOutcome)? = null,
     private val logEvent: (String) -> Unit = {},
 ) : ViewModel() {
 
@@ -126,6 +136,32 @@ class MainViewModel(
         _uiState.update { it.copy(currentScreen = SarthiScreen.IMAGES) }
     }
 
+    fun openVoiceStudio(prefillScript: String = "") {
+        _uiState.update {
+            it.copy(
+                currentScreen = SarthiScreen.VOICE_STUDIO,
+                voiceStudioPrefillScript = prefillScript,
+            )
+        }
+    }
+
+    fun consumeVoiceStudioPrefill() {
+        _uiState.update { it.copy(voiceStudioPrefillScript = "") }
+    }
+
+    fun openScreenByName(screenName: String, prefillScript: String? = null) {
+        val target = SarthiScreen.entries.firstOrNull { it.name == screenName } ?: return
+        if (target == SarthiScreen.VOICE_STUDIO) {
+            openVoiceStudio(prefillScript.orEmpty())
+        } else {
+            _uiState.update { it.copy(currentScreen = target) }
+        }
+    }
+
+    fun openPdfEditor() {
+        _uiState.update { it.copy(currentScreen = SarthiScreen.PDF_EDITOR) }
+    }
+
     fun openRoutines() {
         _uiState.update { it.copy(currentScreen = SarthiScreen.ROUTINES) }
     }
@@ -140,6 +176,26 @@ class MainViewModel(
 
     fun openFiles() {
         _uiState.update { it.copy(currentScreen = SarthiScreen.FILES) }
+    }
+
+    fun openAbout() {
+        _uiState.update { it.copy(currentScreen = SarthiScreen.ABOUT) }
+    }
+
+    fun openProfile() {
+        _uiState.update { it.copy(currentScreen = SarthiScreen.PROFILE) }
+    }
+
+    fun openSetupGuide() {
+        _uiState.update { it.copy(currentScreen = SarthiScreen.SETUP_GUIDE) }
+    }
+
+    fun openPrivacy() {
+        _uiState.update { it.copy(currentScreen = SarthiScreen.PRIVACY) }
+    }
+
+    fun openCustomInstructions() {
+        _uiState.update { it.copy(currentScreen = SarthiScreen.CUSTOM_INSTRUCTIONS) }
     }
 
     fun openSettings() {
@@ -345,6 +401,79 @@ class MainViewModel(
             return
         }
 
+        // Fast actions layer FIRST (Direct API -> Notification Quick Reply -> Deep Link) with zero planner call.
+        if (resumeFrom == null && fastActionHandler != null && com.sarthi.app.fastactions.FastActionParser.parse(goal) != null) {
+            activeTaskJob?.cancel()
+            activeTaskJob = viewModelScope.launch {
+                val outcome = fastActionHandler.invoke(goal)
+                if (outcome.isHandled()) {
+                    val (status, modelLabel) = when (outcome) {
+                        is com.sarthi.app.fastactions.FastActionOutcome.Executed ->
+                            TaskStatus.DONE to "Fast • ${outcome.layer.label} (no model)"
+                        is com.sarthi.app.fastactions.FastActionOutcome.Denied,
+                        is com.sarthi.app.fastactions.FastActionOutcome.Blocked,
+                        -> TaskStatus.STOPPED to "Fast action (safety)"
+                        else -> TaskStatus.IDLE to "Fast action"
+                    }
+                    val finalState = TaskUiState(
+                        status = status,
+                        activeModel = modelLabel,
+                        summary = outcome.displaySummary(),
+                    )
+                    _uiState.update {
+                        it.copy(
+                            taskState = finalState,
+                            latestResultCard = ResultCardParser.fromTaskState(goal, finalState) ?: it.latestResultCard,
+                        )
+                    }
+                    return@launch
+                }
+            }
+            return
+        }
+
+        val configuredPrimary = _uiState.value.plannerModel.trim().ifEmpty { GeminiRestClient.DEFAULT_PLANNER_MODEL }
+        val configuredFallback = _uiState.value.fallbackModel.trim().ifEmpty { GeminiRestClient.FALLBACK_PLANNER_MODEL }
+
+        // In Auto mode, run simple whole commands locally with ZERO model call (still goes through SafetyGate).
+        if (resumeFrom == null && com.sarthi.app.providers.AutoModelRouter.isAuto(configuredPrimary)) {
+            val local = com.sarthi.app.providers.AutoModelRouter.matchLocalCommand(goal)
+            if (local != null) {
+                activeTaskJob?.cancel()
+                activeTaskJob = viewModelScope.launch {
+                    _uiState.update {
+                        it.copy(
+                            taskState = TaskUiState(
+                                status = TaskStatus.RUNNING,
+                                activeModel = com.sarthi.app.providers.AutoModelRouter.LOCAL_COMMAND_MODEL_LABEL,
+                                summary = "Running local command: ${local.label}",
+                            ),
+                        )
+                    }
+                    val res = SarthiAccessibilityService.executeAction(local.action)
+                    val (status, summary) = when (res) {
+                        is com.sarthi.app.safety.ActionResult.Success -> TaskStatus.DONE to "Done: ${local.label} (no model call)."
+                        is com.sarthi.app.safety.ActionResult.Blocked -> TaskStatus.STOPPED to "Blocked by safety gate: ${res.reason}"
+                        is com.sarthi.app.safety.ActionResult.Denied -> TaskStatus.STOPPED to "Denied: ${res.reason}"
+                        is com.sarthi.app.safety.ActionResult.Cancelled -> TaskStatus.STOPPED to "Cancelled: ${res.reason}"
+                        is com.sarthi.app.safety.ActionResult.Error -> TaskStatus.ERROR to res.message
+                    }
+                    val finalState = TaskUiState(
+                        status = status,
+                        activeModel = com.sarthi.app.providers.AutoModelRouter.LOCAL_COMMAND_MODEL_LABEL,
+                        summary = summary,
+                    )
+                    _uiState.update {
+                        it.copy(
+                            taskState = finalState,
+                            latestResultCard = ResultCardParser.fromTaskState(goal, finalState) ?: it.latestResultCard,
+                        )
+                    }
+                }
+                return
+            }
+        }
+
         val apiKey = apiKeyStore.loadKey().orEmpty()
         if (apiKey.isBlank()) {
             _uiState.update {
@@ -358,8 +487,16 @@ class MainViewModel(
             return
         }
 
-        val primary = _uiState.value.plannerModel.trim().ifEmpty { GeminiRestClient.DEFAULT_PLANNER_MODEL }
-        val fallback = _uiState.value.fallbackModel.trim().ifEmpty { GeminiRestClient.FALLBACK_PLANNER_MODEL }
+        val primary = if (com.sarthi.app.providers.AutoModelRouter.isAuto(configuredPrimary)) {
+            GeminiRestClient.FALLBACK_PLANNER_MODEL // Auto routes planning/tasks to Flash.
+        } else {
+            configuredPrimary
+        }
+        val fallback = if (primary == GeminiRestClient.FALLBACK_PLANNER_MODEL) {
+            GeminiRestClient.DEFAULT_PLANNER_MODEL
+        } else {
+            configuredFallback
+        }
         val thinking = _uiState.value.thinkingLevel.trim().ifEmpty { GeminiRestClient.DEFAULT_THINKING_LEVEL }
         // Fast "low" thinking for UI action steps; full configured thinking level for subtask planning.
         val stepClient = GeminiRestClient(thinkingLevelOverride = "low")
@@ -372,9 +509,22 @@ class MainViewModel(
             primaryModel = primary,
             fallbackModel = fallback,
         )
-        val knowledgeText = KnowledgeFormatter.formatForPrompt(
+        val attribution = com.sarthi.app.about.AppInfoConstants.formatForSystemPrompt()
+        val customInstructions = loadCustomInstructions().trim()
+        val userKnowledge = KnowledgeFormatter.formatForPrompt(
             knowledgeStore?.loadEntries().orEmpty(),
         )
+        val knowledgeText = buildString {
+            append(attribution)
+            if (customInstructions.isNotBlank()) {
+                append("\n\n")
+                append(customInstructions)
+            }
+            if (userKnowledge.isNotBlank()) {
+                append("\n\n")
+                append(userKnowledge)
+            }
+        }
         val runner = TaskRunner(
             geminiClient = stepClient,
             executeAction = { action -> SarthiAccessibilityService.executeAction(action) },
@@ -540,6 +690,8 @@ class MainViewModel(
         private val interruptChecker: InterruptChecker,
         private val loadModelConfig: () -> ModelSettings,
         private val saveModelConfig: (ModelSettings) -> Unit,
+        private val loadCustomInstructions: () -> String = { "" },
+        private val fastActionHandler: (suspend (String) -> com.sarthi.app.fastactions.FastActionOutcome)? = null,
         private val logEvent: (String) -> Unit,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -552,6 +704,8 @@ class MainViewModel(
                 interruptChecker = interruptChecker,
                 loadModelConfig = loadModelConfig,
                 saveModelConfig = saveModelConfig,
+                loadCustomInstructions = loadCustomInstructions,
+                fastActionHandler = fastActionHandler,
                 logEvent = logEvent,
             ) as T
         }

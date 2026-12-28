@@ -55,8 +55,11 @@ fun ExtrasScreen(
     onRoutineTriggerChanged: (String) -> Unit,
     onRoutineGoalChanged: (String) -> Unit,
     onAddRoutine: () -> Unit,
+    onEditRoutine: (RoutineItem) -> Unit = {},
+    onCancelEditRoutine: () -> Unit = {},
     onRunRoutine: (String) -> Unit,
     onDeleteRoutine: (String) -> Unit,
+    activeTaskNotice: String? = null,
     onReminderTitleChanged: (String) -> Unit,
     onAddReminder: (Long) -> Unit,
     onDeleteReminder: (String) -> Unit,
@@ -101,6 +104,16 @@ fun ExtrasScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(note, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                    }
+                }
+            }
+            activeTaskNotice?.let { status ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
                     }
                 }
             }
@@ -172,7 +185,16 @@ fun ExtrasScreen(
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Saved routines", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (uiState.editingRoutineId != null) "Edit routine" else "Saved routines",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "Matches the exact command phrase (case-insensitive, punctuation ignored). Risky steps still require approval.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         OutlinedTextField(
                             value = uiState.routineNameInput,
                             onValueChange = onRoutineNameChanged,
@@ -183,7 +205,7 @@ fun ExtrasScreen(
                         OutlinedTextField(
                             value = uiState.routineTriggerInput,
                             onValueChange = onRoutineTriggerChanged,
-                            label = { Text("Trigger phrase (optional)") },
+                            label = { Text("Exact trigger phrase (optional)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -194,11 +216,22 @@ fun ExtrasScreen(
                             maxLines = 2,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Button(
-                            onClick = onAddRoutine,
-                            enabled = uiState.routineNameInput.isNotBlank() && uiState.routineGoalInput.isNotBlank(),
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Save routine") }
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (uiState.editingRoutineId != null) {
+                                OutlinedButton(
+                                    onClick = onCancelEditRoutine,
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Cancel") }
+                            }
+                            Button(
+                                onClick = onAddRoutine,
+                                enabled = uiState.routineNameInput.isNotBlank() && uiState.routineGoalInput.isNotBlank(),
+                                modifier = Modifier.weight(1f),
+                            ) { Text(if (uiState.editingRoutineId != null) "Save changes" else "Save routine") }
+                        }
                     }
                 }
             }
@@ -215,9 +248,11 @@ fun ExtrasScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(routine.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Trigger: \"${routine.triggerPhrase}\"", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(routine.goal, style = MaterialTheme.typography.bodySmall)
                         }
                         TextButton(onClick = { onRunRoutine(routine.goal) }) { Text("Run") }
+                        TextButton(onClick = { onEditRoutine(routine) }) { Text("Edit") }
                         TextButton(onClick = { onDeleteRoutine(routine.id) }) {
                             Text("Del", color = MaterialTheme.colorScheme.error)
                         }

@@ -77,7 +77,7 @@ object ChatContextBuilder {
                                 },
                             )
                         }
-                        add(buildJsonObject { put("text", msg.text) })
+                        add(buildJsonObject { put("text", com.sarthi.app.providers.ChatModelTag.bodyOnly(msg.text)) })
                     }
                 },
             )

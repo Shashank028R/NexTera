@@ -249,7 +249,22 @@ class SafetyOverlayManager(
     private var lastGeneratedImageFile: java.io.File? = null
     private var lastGeneratedImagePrompt: String? = null
 
-    // SafetyGate confirmation & highlight ring
+    // Inline call/message approval inside the main NexTera bubble (reuses VoiceApprovalController)
+    private data class PendingBubbleApproval(
+        val confirm: SafetyDecision.Confirm,
+        val challenge: ActiveApprovalChallenge,
+        val isLocked: Boolean,
+        var badgeText: String,
+        var endAtMs: Long,
+        var statusView: TextView? = null,
+        var countdownView: TextView? = null,
+    )
+    private var pendingBubbleApproval: PendingBubbleApproval? = null
+    private var bubbleApprovalReturnMode: BubbleMode = BubbleMode.CHAT
+    private var bubbleWasHiddenBeforeApproval: Boolean = false
+    private var bubbleWasCollapsedBeforeApproval: Boolean = false
+
+    // SafetyGate confirmation (tap-only OTHER actions) & highlight ring
     private var activeConfirmBadgeUpdater: ((String, Long) -> Unit)? = null
     private var confirmCardView: View? = null
     private var highlightView: View? = null
@@ -312,7 +327,7 @@ class SafetyOverlayManager(
     }
 
     private fun hasPendingApproval(): Boolean =
-        confirmCardView != null || pendingFileConsentEntry != null
+        confirmCardView != null || pendingFileConsentEntry != null || pendingBubbleApproval != null
 
     private fun syncMotionState() {
         val palette = OverlayPalette.from(context)
@@ -712,7 +727,7 @@ class SafetyOverlayManager(
         if (transitioned) {
             Log.i(TAG, "Voice approval readout finished (Live TurnComplete); 20s allow window open")
             activeConfirmBadgeUpdater?.invoke(
-                "Say \"Allow\" or tap (20s)",
+                "Say \"Allow\", \"Send\", \"Yes\", \"Haan\" or \"Bhej do\" (20s)",
                 System.currentTimeMillis() + VoiceApprovalController.VOICE_CONFIRM_TIMEOUT_MS,
             )
         }
@@ -805,12 +820,23 @@ class SafetyOverlayManager(
             readoutSpeaker.stop()
             activeConfirmDeferred?.complete(false)
             dismissConfirmCardInternal()
-            val statusBadge = showConfirmCardInternal(
-                confirm = confirm,
-                challenge = challenge,
-                isLocked = lockedNow,
-                timeoutMs = effectiveTimeoutMs,
-            )
+            val useMainBubble = confirm.approvalKind == ApprovalKind.CALL ||
+                confirm.approvalKind == ApprovalKind.MESSAGE
+            val statusBadge = if (useMainBubble) {
+                showInlineBubbleApprovalInternal(
+                    confirm = confirm,
+                    challenge = challenge,
+                    isLocked = lockedNow,
+                    timeoutMs = effectiveTimeoutMs,
+                )
+            } else {
+                showConfirmCardInternal(
+                    confirm = confirm,
+                    challenge = challenge,
+                    isLocked = lockedNow,
+                    timeoutMs = effectiveTimeoutMs,
+                )
+            }
             activeConfirmBadgeUpdater = statusBadge
             if (useLiveVoiceReadout) {
                 Log.i(TAG, "Voice approval using Gemini Live voice readout (no separate TTS)")
@@ -824,7 +850,7 @@ class SafetyOverlayManager(
                         mainHandler.removeCallbacks(fallbackReadoutTimeout)
                         approvalController.markReadoutFinished(challenge.challengeId)
                         statusBadge?.invoke(
-                            "Say \"Allow\" or tap (20s)",
+                            "Say \"Allow\", \"Send\", \"Yes\", \"Haan\" or \"Bhej do\" (20s)",
                             System.currentTimeMillis() + VoiceApprovalController.VOICE_CONFIRM_TIMEOUT_MS,
                         )
                     },
@@ -1582,6 +1608,198 @@ class SafetyOverlayManager(
             BubbleMode.FILES -> renderFilesMode(host, palette)
             BubbleMode.RESULT -> renderResultMode(host, palette)
             BubbleMode.IMAGE -> renderImageMode(host, palette)
+            BubbleMode.APPROVAL -> renderApprovalMode(host, palette)
+        }
+    }
+
+    private fun renderApprovalMode(host: LinearLayout, palette: OverlayPalette) {
+        val pending = pendingBubbleApproval ?: run {
+            renderChatMode(host, palette)
+            return
+        }
+        val confirm = pending.confirm
+        val challenge = pending.challenge
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(16).toFloat()
+                setColor(palette.confirmSurface)
+                setStroke(dp(1), palette.borderStrong)
+            }
+        }
+        card.addView(
+            TextView(context).apply {
+                text = when (confirm.approvalKind) {
+                    ApprovalKind.CALL -> "Confirm call?"
+                    ApprovalKind.MESSAGE -> "Confirm message?"
+                    ApprovalKind.OTHER -> "Confirm action?"
+                }
+                setTextColor(palette.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                paint.isFakeBoldText = true
+            },
+        )
+        card.addView(
+            TextView(context).apply {
+                text = "App: ${confirm.appLabel}"
+                setTextColor(palette.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setPadding(0, dp(6), 0, 0)
+            },
+        )
+        confirm.recipient?.takeIf { it.isNotBlank() }?.let { rec ->
+            card.addView(
+                TextView(context).apply {
+                    text = "To: $rec"
+                    setTextColor(palette.textPrimary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    paint.isFakeBoldText = true
+                    setPadding(0, dp(2), 0, 0)
+                },
+            )
+        }
+        confirm.appOrNumber?.takeIf { it.isNotBlank() && it != confirm.appLabel }?.let { num ->
+            card.addView(
+                TextView(context).apply {
+                    text = "Number / App: $num"
+                    setTextColor(palette.textSecondary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setPadding(0, dp(2), 0, 0)
+                },
+            )
+        }
+        confirm.messageText?.takeIf { it.isNotBlank() }?.let { msg ->
+            card.addView(
+                TextView(context).apply {
+                    text = "Message: \"$msg\""
+                    setTextColor(palette.textPrimary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setPadding(0, dp(4), 0, 0)
+                },
+            )
+        }
+        val statusView = TextView(context).apply {
+            text = pending.badgeText
+            setTextColor(if (confirm.voiceApprovalEligible && !pending.isLocked) palette.green else palette.red)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            paint.isFakeBoldText = true
+            setPadding(0, dp(8), 0, 0)
+        }
+        val countdownView = TextView(context).apply {
+            setTextColor(palette.red)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, dp(2), 0, dp(10))
+        }
+        pending.statusView = statusView
+        pending.countdownView = countdownView
+        card.addView(statusView)
+        card.addView(countdownView)
+
+        val buttonRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        val denyButton = Button(context).apply {
+            text = "Deny"
+            setAllCaps(false)
+            setTextColor(palette.textPrimary)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(palette.chipSurface)
+                setStroke(dp(1), palette.red)
+            }
+            setOnClickListener {
+                Log.i(TAG, "Bubble confirmation denied by user (tap)")
+                readoutSpeaker.stop()
+                approvalController.submitTapDecision(challenge.challengeId, approved = false)
+            }
+        }
+        val allowButton = Button(context).apply {
+            text = "Allow"
+            setAllCaps(false)
+            setTextColor(palette.accentFg)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(palette.accentBg)
+            }
+            setOnClickListener {
+                Log.i(TAG, "Bubble confirmation allowed by user (tap)")
+                readoutSpeaker.stop()
+                approvalController.submitTapDecision(challenge.challengeId, approved = true)
+            }
+        }
+        buttonRow.addView(denyButton)
+        buttonRow.addView(makeSpacer(dp(10)))
+        buttonRow.addView(allowButton)
+        card.addView(buttonRow)
+        host.addView(card)
+    }
+
+    private fun showInlineBubbleApprovalInternal(
+        confirm: SafetyDecision.Confirm,
+        challenge: ActiveApprovalChallenge,
+        isLocked: Boolean,
+        timeoutMs: Long,
+    ): (String, Long) -> Unit {
+        bubbleWasHiddenBeforeApproval = !isBarVisible
+        bubbleWasCollapsedBeforeApproval = isBarCollapsed
+        if (activeMode != BubbleMode.APPROVAL) {
+            bubbleApprovalReturnMode = activeMode
+        }
+        val initialBadge = when {
+            confirm.voiceApprovalEligible && isLocked -> "Phone locked — unlock to approve"
+            confirm.voiceApprovalEligible -> "Reading details aloud…"
+            else -> "Tap Allow or Deny"
+        }
+        val pending = PendingBubbleApproval(
+            confirm = confirm,
+            challenge = challenge,
+            isLocked = isLocked,
+            badgeText = initialBadge,
+            endAtMs = System.currentTimeMillis() + timeoutMs,
+        )
+        pendingBubbleApproval = pending
+        activeMode = BubbleMode.APPROVAL
+        isBarVisible = true
+
+        // Expand the main bubble automatically if it was collapsed or hidden.
+        if (isBarCollapsed) {
+            expandFromOrbAnimated()
+        } else {
+            showOrUpdateUnifiedBubbleInternal(morphFromOrb = false)
+        }
+        renderActiveModeContent()
+
+        val tick = object : Runnable {
+            override fun run() {
+                val cur = pendingBubbleApproval ?: return
+                if (cur.challenge.challengeId != challenge.challengeId) return
+                val activePhase = approvalController.activeChallenge()?.phase
+                val remainingSec = ((cur.endAtMs - System.currentTimeMillis()).coerceAtLeast(0L) + 999L) / 1000L
+                cur.countdownView?.text = if (activePhase == ApprovalPhase.READING_OUT) {
+                    "Listening opens after readout…"
+                } else {
+                    "Auto-cancel in ${remainingSec}s"
+                }
+                mainHandler.postDelayed(this, 500L)
+            }
+        }
+        countdownRunnable = tick
+        tick.run()
+
+        return { newBadgeText, newEndAtMs ->
+            mainHandler.post {
+                val cur = pendingBubbleApproval
+                if (cur != null && cur.challenge.challengeId == challenge.challengeId) {
+                    cur.badgeText = newBadgeText
+                    cur.endAtMs = newEndAtMs
+                    cur.statusView?.text = newBadgeText
+                }
+            }
         }
     }
 
@@ -2643,6 +2861,28 @@ class SafetyOverlayManager(
         countdownRunnable = null
         removeViewSafely(confirmCardView)
         confirmCardView = null
+
+        if (pendingBubbleApproval != null) {
+            pendingBubbleApproval = null
+            if (activeMode == BubbleMode.APPROVAL) {
+                activeMode = bubbleApprovalReturnMode
+            }
+            when {
+                bubbleWasHiddenBeforeApproval -> {
+                    isBarVisible = false
+                    hideExpandedPanelOnly()
+                    hideCollapsedBubbleInternal()
+                }
+                bubbleWasCollapsedBeforeApproval && isBarVisible -> {
+                    collapseToOrbAnimated()
+                }
+                isBarVisible -> {
+                    renderActiveModeContent()
+                }
+            }
+            bubbleWasHiddenBeforeApproval = false
+            bubbleWasCollapsedBeforeApproval = false
+        }
     }
 
     private fun removeViewSafely(view: View?) {

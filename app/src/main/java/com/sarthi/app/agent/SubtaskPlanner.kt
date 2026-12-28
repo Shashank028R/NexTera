@@ -60,10 +60,15 @@ class SubtaskPlanner(
             )
         }
 
+        val (resolvedPrimary, resolvedFallback) = com.sarthi.app.providers.AutoModelRouter.resolveGeminiRestModels(
+            primaryModel = primaryModel,
+            fallbackModel = fallbackModel,
+            preferFlashForTasks = true,
+        )
         val tools = buildPlanToolJson()
         val first = geminiClient.generateNextStep(
             apiKey = apiKey,
-            model = primaryModel,
+            model = resolvedPrimary,
             systemInstruction = PLANNER_SYSTEM_PROMPT,
             contents = contents,
             tools = tools,
@@ -74,7 +79,7 @@ class SubtaskPlanner(
         ) {
             geminiClient.generateNextStep(
                 apiKey = apiKey,
-                model = fallbackModel,
+                model = resolvedFallback,
                 systemInstruction = PLANNER_SYSTEM_PROMPT,
                 contents = contents,
                 tools = tools,

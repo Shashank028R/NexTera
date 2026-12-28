@@ -2,8 +2,14 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="sarthi_secure_prefs.xml" />
+        <exclude domain="sharedpref" path="nextera_key_manager_prefs.xml" />
+        <exclude domain="sharedpref" path="nextera_cloudflare_prefs.xml" />
+        <exclude domain="sharedpref" path="nextera_profile_secure_prefs.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="sarthi_secure_prefs.xml" />
+        <exclude domain="sharedpref" path="nextera_key_manager_prefs.xml" />
+        <exclude domain="sharedpref" path="nextera_cloudflare_prefs.xml" />
+        <exclude domain="sharedpref" path="nextera_profile_secure_prefs.xml" />
     </device-transfer>
 </data-extraction-rules>

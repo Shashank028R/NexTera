@@ -104,12 +104,22 @@ class ResearchViewModel(
 
         activeJob = viewModelScope.launch {
             try {
+                val resolvedPrimary = if (com.sarthi.app.providers.AutoModelRouter.isAuto(primaryModel)) {
+                    com.sarthi.app.gemini.GeminiRestClient.FALLBACK_PLANNER_MODEL // Auto routes research to Flash.
+                } else {
+                    primaryModel
+                }
+                val resolvedFallback = if (resolvedPrimary == com.sarthi.app.gemini.GeminiRestClient.FALLBACK_PLANNER_MODEL) {
+                    com.sarthi.app.gemini.GeminiRestClient.DEFAULT_PLANNER_MODEL
+                } else {
+                    fallbackModel
+                }
                 val report = engine.runResearch(
                     apiKey = apiKey,
                     topic = topic,
                     questionCount = qCount,
-                    primaryModel = primaryModel,
-                    fallbackModel = fallbackModel,
+                    primaryModel = resolvedPrimary,
+                    fallbackModel = resolvedFallback,
                     onProgress = { step, used, max ->
                         _uiState.update {
                             it.copy(progressText = step, usedRequests = used, budgetRequests = max)

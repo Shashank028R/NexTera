@@ -39,6 +39,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.sarthi.app.extras.ExtrasSection
+import com.sarthi.app.about.AboutScreen
+import com.sarthi.app.data.CustomInstructionPolicy
+import com.sarthi.app.data.FileCustomInstructionsStore
+import com.sarthi.app.history.HistoryRecallHelper
+import com.sarthi.app.history.HistoryRecallPreferences
+import com.sarthi.app.ui.CustomInstructionsScreen
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import com.sarthi.app.onboarding.OnboardingIntroScreen
+import com.sarthi.app.onboarding.OnboardingStore
+import com.sarthi.app.onboarding.PrivacyPolicyScreen
+import com.sarthi.app.onboarding.SetupGuideScreen
+import com.sarthi.app.profile.ProfileScreen
+import com.sarthi.app.tts.VoiceStudioScreen
+import com.sarthi.app.tts.WavAudioHelper
 import com.sarthi.app.ui.ImagesScreen
 import com.sarthi.app.ui.NexTeraBottomNavBar
 import com.sarthi.app.ui.QuickCommandSheet
@@ -126,6 +141,14 @@ class MainActivity : ComponentActivity() {
                     .putString("thinking_level", settings.thinkingLevel)
                     .apply()
             },
+            loadCustomInstructions = {
+                CustomInstructionPolicy.formatForSystemPrompt(
+                    FileCustomInstructionsStore.create(applicationContext).loadAll(),
+                )
+            },
+            fastActionHandler = { input ->
+                com.sarthi.app.fastactions.FastActionExecutor.tryExecute(applicationContext, input)
+            },
             logEvent = { message -> Log.i(TAG, message) },
         )
     }
@@ -145,6 +168,9 @@ class MainActivity : ComponentActivity() {
                 ?: GeminiRestClient.DEFAULT_PLANNER_MODEL,
             defaultFallbackModel = modelPrefs.getString("fallback_model", GeminiRestClient.FALLBACK_PLANNER_MODEL)
                 ?: GeminiRestClient.FALLBACK_PLANNER_MODEL,
+            routinesStore = FileRoutinesStore.create(applicationContext),
+            customInstructionsStore = FileCustomInstructionsStore.create(applicationContext),
+            appContext = applicationContext,
         )
     }
 
@@ -254,8 +280,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         RequestCounter.init(applicationContext)
-        // Phase 19: Guarantee no stale extracted temp files survive across app restarts.
+        // Phase 19: Guarantee no stale extracted temp files or temp TTS audio survive across app restarts.
         FileTempStore.create(applicationContext.filesDir).clearAll()
+        WavAudioHelper.clearTempAudio(applicationContext)
         captureShareIntent(intent)
         handleIncomingAction(intent)
         Log.i(TAG, "MainActivity started")
@@ -263,6 +290,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             SarthiTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                LaunchedEffect(Unit) {
+                    com.sarthi.app.capabilities.AppPageNavigator.requests.collect { req ->
+                        viewModel.openScreenByName(req.screenName, req.prefillScript)
+                    }
+                }
                 val voiceState by VoiceSessionManager.uiState.collectAsStateWithLifecycle()
                 val shareStats by ScreenShareStateHolder.stats.collectAsStateWithLifecycle()
                 val voiceResultCard by VoiceSessionManager.latestResultCard.collectAsStateWithLifecycle()
@@ -543,7 +575,91 @@ class MainActivity : ComponentActivity() {
                 val pendingConfirmNotice by SarthiAccessibilityService.pendingConfirmNotice.collectAsStateWithLifecycle()
                 val filesStateForSettings by filesViewModel.uiState.collectAsStateWithLifecycle()
                 var showQuickCommandSheet by remember { mutableStateOf(false) }
+                var onboardingState by remember { mutableStateOf(OnboardingStore.load(this@MainActivity)) }
+                var showFirstRunSetupGuide by remember { mutableStateOf(false) }
                 val reducedMotion = rememberReducedMotion()
+
+                // First-launch gate: Animated orb intro -> mandatory Privacy Policy acceptance -> Setup Guide
+                if (!onboardingState.introSeen) {
+                    OnboardingIntroScreen(
+                        onFinished = {
+                            OnboardingStore.markIntroSeen(this@MainActivity)
+                            onboardingState = OnboardingStore.load(this@MainActivity)
+                        },
+                    )
+                    return@SarthiTheme
+                }
+
+                if (onboardingState.needsPrivacyAcceptance()) {
+                    PrivacyPolicyScreen(
+                        requireAcceptance = true,
+                        onAccept = {
+                            OnboardingStore.acceptPrivacy(this@MainActivity)
+                            onboardingState = OnboardingStore.load(this@MainActivity)
+                            if (!OnboardingStore.isSetupGuideSeen(this@MainActivity)) {
+                                showFirstRunSetupGuide = true
+                            }
+                        },
+                        onDeclineOrBack = { finish() },
+                    )
+                    return@SarthiTheme
+                }
+
+                if (showFirstRunSetupGuide) {
+                    SetupGuideScreen(
+                        hasGeminiKey = uiState.hasSavedKey,
+                        isTestingGemini = uiState.isTesting,
+                        geminiTestMessage = when (val b = uiState.statusBanner) {
+                            is com.sarthi.app.ui.KeyStatusBanner.Success -> b.message
+                            is com.sarthi.app.ui.KeyStatusBanner.Error -> b.message
+                            is com.sarthi.app.ui.KeyStatusBanner.Info -> b.message
+                            null -> null
+                        },
+                        isAccessibilityEnabled = serviceConnected || enabledInSettings,
+                        isNotificationAccessEnabled = notificationAccessEnabled,
+                        notificationsGranted = notificationsGranted,
+                        callingPermissionsGranted = callingPermissionsGranted,
+                        onOpenUrl = openSafeUrl,
+                        onTestGeminiKey = viewModel::testApiKey,
+                        onOpenSettingsKeys = {
+                            OnboardingStore.markSetupGuideSeen(this@MainActivity)
+                            showFirstRunSetupGuide = false
+                            viewModel.openSettings()
+                        },
+                        onOpenAppInfo = {
+                            runCatching {
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:$packageName"),
+                                    ),
+                                )
+                            }
+                        },
+                        onOpenAccessibilitySettings = {
+                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        },
+                        onOpenNotificationAccessSettings = {
+                            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        },
+                        onRequestNotifications = {
+                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        },
+                        onRequestCallingPermissions = {
+                            callingPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.READ_CONTACTS,
+                                    Manifest.permission.CALL_PHONE,
+                                ),
+                            )
+                        },
+                        onDone = {
+                            OnboardingStore.markSetupGuideSeen(this@MainActivity)
+                            showFirstRunSetupGuide = false
+                        },
+                    )
+                    return@SarthiTheme
+                }
 
                 LaunchedEffect(uiState.taskState.status) {
                     if (uiState.taskState.status == com.sarthi.app.agent.TaskStatus.ASKING_USER) {
@@ -556,11 +672,19 @@ class MainActivity : ComponentActivity() {
                         SarthiScreen.FILES,
                         SarthiScreen.RESEARCH,
                         SarthiScreen.IMAGES,
+                        SarthiScreen.VOICE_STUDIO,
+                        SarthiScreen.PDF_EDITOR,
                         SarthiScreen.ROUTINES,
                         SarthiScreen.REMINDERS,
                         SarthiScreen.EXTRAS,
                         SarthiScreen.HISTORY,
                         -> viewModel.openTools()
+                        SarthiScreen.ABOUT,
+                        SarthiScreen.PROFILE,
+                        SarthiScreen.SETUP_GUIDE,
+                        SarthiScreen.PRIVACY,
+                        SarthiScreen.CUSTOM_INSTRUCTIONS,
+                        -> viewModel.openSettings()
                         else -> viewModel.navigateHome()
                     }
                 }
@@ -688,8 +812,13 @@ class MainActivity : ComponentActivity() {
                             onSend = chatViewModel::sendMessage,
                             onImagine = { chatViewModel.generateImage(this@MainActivity) },
                             onDoThis = chatViewModel::runTaskFromChat,
+                            onOpenPdfEditor = viewModel::openPdfEditor,
                             onStop = chatViewModel::stopGenerating,
                             onStartVoice = startVoiceWithPermissions,
+                            onConfirmPaidModel = chatViewModel::confirmPaidRequest,
+                            onDismissPaidModel = chatViewModel::dismissPaidRequest,
+                            onApproveAlias = chatViewModel::approveRememberAlias,
+                            onDismissAlias = chatViewModel::dismissAliasOffer,
                             onBack = viewModel::navigateHome,
                         )
                     }
@@ -700,6 +829,8 @@ class MainActivity : ComponentActivity() {
                             onOpenFiles = viewModel::openFiles,
                             onOpenResearch = viewModel::openResearch,
                             onOpenImages = viewModel::openImages,
+                            onOpenVoiceStudio = viewModel::openVoiceStudio,
+                            onOpenPdfEditor = viewModel::openPdfEditor,
                             onOpenRoutines = viewModel::openRoutines,
                             onOpenReminders = viewModel::openReminders,
                             onOpenHistory = viewModel::openHistory,
@@ -710,6 +841,22 @@ class MainActivity : ComponentActivity() {
                         ImagesScreen(
                             quotaDashboard = quotaDashboard,
                             onOpenImageSettings = viewModel::openSettings,
+                            onBack = viewModel::openTools,
+                        )
+                    }
+
+                    SarthiScreen.VOICE_STUDIO -> {
+                        VoiceStudioScreen(
+                            quotaDashboard = quotaDashboard,
+                            initialScript = uiState.voiceStudioPrefillScript,
+                            onPrefillConsumed = viewModel::consumeVoiceStudioPrefill,
+                            onBack = viewModel::openTools,
+                        )
+                    }
+
+                    SarthiScreen.PDF_EDITOR -> {
+                        com.sarthi.app.pdfeditor.PdfEditorScreen(
+                            contentPadding = navBottomPadding,
                             onBack = viewModel::openTools,
                         )
                     }
@@ -777,9 +924,25 @@ class MainActivity : ComponentActivity() {
                             onRoutineTriggerChanged = extrasViewModel::onRoutineTriggerChanged,
                             onRoutineGoalChanged = extrasViewModel::onRoutineGoalChanged,
                             onAddRoutine = extrasViewModel::addRoutine,
+                            onEditRoutine = extrasViewModel::startEditRoutine,
+                            onCancelEditRoutine = extrasViewModel::cancelEditRoutine,
+                            activeTaskNotice = if (uiState.taskState.status == com.sarthi.app.agent.TaskStatus.RUNNING) {
+                                "Running step ${uiState.taskState.currentStep}: ${uiState.taskState.logs.lastOrNull()?.message.orEmpty()}"
+                            } else if (uiState.taskState.status == com.sarthi.app.agent.TaskStatus.ERROR) {
+                                "Error: ${uiState.taskState.summary ?: "Task failed."}"
+                            } else {
+                                null
+                            },
                             onRunRoutine = { goal ->
-                                viewModel.retryGoal(goal)
-                                viewModel.navigateHome()
+                                when {
+                                    !uiState.hasSavedKey -> extrasViewModel.setNotice("Error: Add your Gemini API key in Settings first.")
+                                    !(serviceConnected || enabledInSettings) -> extrasViewModel.setNotice("Error: Enable Accessibility Service in Settings first.")
+                                    else -> {
+                                        extrasViewModel.setNotice("Starting routine: $goal")
+                                        viewModel.retryGoal(goal)
+                                        viewModel.navigateHome()
+                                    }
+                                }
                             },
                             onDeleteRoutine = extrasViewModel::deleteRoutine,
                             onReminderTitleChanged = extrasViewModel::onReminderTitleChanged,
@@ -791,6 +954,8 @@ class MainActivity : ComponentActivity() {
 
                     SarthiScreen.SETTINGS -> {
                         val providerState by providerViewModel.uiState.collectAsStateWithLifecycle()
+                        val settingsScope = rememberCoroutineScope()
+                        var historyRecallOn by remember { mutableStateOf(HistoryRecallPreferences.isEnabled(this@MainActivity)) }
                         SettingsScreen(
                             uiState = uiState,
                             dailyRequestCount = dailyRequestCount,
@@ -809,10 +974,19 @@ class MainActivity : ComponentActivity() {
                             onProviderLabelChanged = providerViewModel::onNewLabelChanged,
                             onProviderSecretChanged = providerViewModel::onNewSecretChanged,
                             onProviderPaidToggled = providerViewModel::onNewPaidToggled,
-                            onProviderAddKey = providerViewModel::addKey,
+                            onProviderAddKey = {
+                                providerViewModel.addKey()
+                                chatViewModel.refreshProviderAvailability()
+                            },
                             onProviderTestKey = providerViewModel::testKey,
-                            onProviderToggleEnabled = providerViewModel::toggleKeyEnabled,
-                            onProviderDeleteKey = providerViewModel::deleteKey,
+                            onProviderToggleEnabled = { id, enabled ->
+                                providerViewModel.toggleKeyEnabled(id, enabled)
+                                chatViewModel.refreshProviderAvailability()
+                            },
+                            onProviderDeleteKey = { id ->
+                                providerViewModel.deleteKey(id)
+                                chatViewModel.refreshProviderAvailability()
+                            },
                             onProviderSelectJobModel = providerViewModel::setJobModel,
                             onApiKeyChanged = viewModel::onApiKeyInputChanged,
                             onSaveKey = viewModel::saveApiKey,
@@ -854,9 +1028,91 @@ class MainActivity : ComponentActivity() {
                             onClearTempFiles = filesViewModel::clearAllTempNow,
                             onOpenHistory = viewModel::openHistory,
                             onClearHistory = viewModel::clearHistory,
+                            onOpenProfile = viewModel::openProfile,
+                            onOpenCustomInstructions = viewModel::openCustomInstructions,
+                            onOpenSetupGuide = viewModel::openSetupGuide,
+                            onOpenPrivacy = viewModel::openPrivacy,
+                            onOpenAbout = viewModel::openAbout,
+                            historyRecallEnabled = historyRecallOn,
+                            onToggleHistoryRecall = { enabled ->
+                                historyRecallOn = enabled
+                                HistoryRecallPreferences.setEnabled(this@MainActivity, enabled)
+                            },
+                            onClearAllHistory = {
+                                settingsScope.launch {
+                                    HistoryRecallHelper.clearAllHistory(this@MainActivity)
+                                    Toast.makeText(this@MainActivity, "All history cleared", Toast.LENGTH_SHORT).show()
+                                }
+                            },
                             onBack = viewModel::navigateHome,
                         )
                     }
+
+                    SarthiScreen.CUSTOM_INSTRUCTIONS -> CustomInstructionsScreen(
+                        onBack = viewModel::openSettings,
+                    )
+
+                    SarthiScreen.ABOUT -> AboutScreen(
+                        onOpenUrl = openSafeUrl,
+                        onCopyText = copyResultText,
+                        onBack = viewModel::openSettings,
+                    )
+
+                    SarthiScreen.PROFILE -> ProfileScreen(
+                        onBack = viewModel::openSettings,
+                    )
+
+                    SarthiScreen.SETUP_GUIDE -> SetupGuideScreen(
+                        hasGeminiKey = uiState.hasSavedKey,
+                        isTestingGemini = uiState.isTesting,
+                        geminiTestMessage = when (val b = uiState.statusBanner) {
+                            is com.sarthi.app.ui.KeyStatusBanner.Success -> b.message
+                            is com.sarthi.app.ui.KeyStatusBanner.Error -> b.message
+                            is com.sarthi.app.ui.KeyStatusBanner.Info -> b.message
+                            null -> null
+                        },
+                        isAccessibilityEnabled = serviceConnected || enabledInSettings,
+                        isNotificationAccessEnabled = notificationAccessEnabled,
+                        notificationsGranted = notificationsGranted,
+                        callingPermissionsGranted = callingPermissionsGranted,
+                        onOpenUrl = openSafeUrl,
+                        onTestGeminiKey = viewModel::testApiKey,
+                        onOpenSettingsKeys = viewModel::openSettings,
+                        onOpenAppInfo = {
+                            runCatching {
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:$packageName"),
+                                    ),
+                                )
+                            }
+                        },
+                        onOpenAccessibilitySettings = {
+                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        },
+                        onOpenNotificationAccessSettings = {
+                            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        },
+                        onRequestNotifications = {
+                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        },
+                        onRequestCallingPermissions = {
+                            callingPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.READ_CONTACTS,
+                                    Manifest.permission.CALL_PHONE,
+                                ),
+                            )
+                        },
+                        onDone = viewModel::openSettings,
+                    )
+
+                    SarthiScreen.PRIVACY -> PrivacyPolicyScreen(
+                        requireAcceptance = false,
+                        onAccept = viewModel::openSettings,
+                        onDeclineOrBack = viewModel::openSettings,
+                    )
 
                     SarthiScreen.HISTORY -> HistoryScreen(
                         entries = uiState.history,

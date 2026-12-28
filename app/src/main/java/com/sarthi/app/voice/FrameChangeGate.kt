@@ -110,6 +110,7 @@ object WatchAndGuidePolicy {
         "task_status",
         "read_notifications",
         "research_web",
+        "search_history",
         "screenshot",
     )
 

@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -165,8 +166,14 @@ object ToolDeclarations {
                     add(
                         tool(
                             name = "call_contact",
-                            description = "Look up a contact by name or phone number and place a call (always triggers a SafetyGate Allow/Deny confirmation card first).",
-                            properties = mapOf("target" to stringProp("Contact display name or phone number.")),
+                            description = "Look up a contact by name or phone number and place a call (always triggers a SafetyGate Allow/Deny confirmation card first). Set speakerphone=true when the user asks to call on speaker.",
+                            properties = mapOf(
+                                "target" to stringProp("Contact display name or phone number."),
+                                "speakerphone" to buildJsonObject {
+                                    put("type", "BOOLEAN")
+                                    put("description", "Set true if the user asked to place the call on speakerphone.")
+                                },
+                            ),
                             required = listOf("target"),
                         ),
                     )
@@ -238,7 +245,9 @@ object ToolDeclarations {
         "open_app" -> args.stringArg("name")?.trim()?.takeIf { it.isNotEmpty() }?.let { AgentAction.OpenApp(it) }
         "open_settings" -> args.stringArg("page")?.trim()?.takeIf { it.isNotEmpty() }?.let { AgentAction.OpenSettings(it) }
         "web_search" -> args.stringArg("query")?.trim()?.takeIf { it.isNotEmpty() }?.let { AgentAction.WebSearch(it) }
-        "call_contact" -> args.stringArg("target")?.trim()?.takeIf { it.isNotEmpty() }?.let { AgentAction.CallContact(it) }
+        "call_contact" -> args.stringArg("target")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            AgentAction.CallContact(it, speakerphone = args["speakerphone"]?.jsonPrimitive?.booleanOrNull == true)
+        }
         "wait" -> AgentAction.Wait((args.longArg("ms") ?: 1000L).coerceIn(0L, 10_000L))
         "ask_user" -> args.stringArg("question")?.trim()?.takeIf { it.isNotEmpty() }?.let { AgentAction.AskUser(it) }
         "done" -> args.stringArg("summary")?.trim()?.takeIf { it.isNotEmpty() }?.let { AgentAction.Done(it) }

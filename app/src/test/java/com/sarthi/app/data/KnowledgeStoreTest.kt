@@ -1,7 +1,6 @@
 package com.sarthi.app.data
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -13,48 +12,45 @@ class KnowledgeStoreTest {
     val tempDir = TemporaryFolder()
 
     @Test
-    fun seedsBasicDeveloperProfileWithoutSensitiveDetails() {
+    fun defaultSeedIsEmptyForPublicRelease() {
         val store = FileKnowledgeStore(tempDir.newFile("knowledge_seed.json").apply { delete() })
-        val entries = store.loadEntries()
-        val combined = entries.joinToString("\n") { "${it.key}: ${it.value}" }
-
-        assertTrue(combined.contains("Shashank Kumar"))
-        assertTrue(combined.contains("Dev Bhoomi Uttarakhand University"))
-        assertTrue(combined.contains("Muzaffarpur, Bihar, India"))
-        assertTrue(combined.contains("github.com/Shashank028R"))
-
-        // Sensitive private fields (phone numbers / emails) must not be hardcoded in the repository seed.
-        assertFalse(Regex("""\b\d{10}\b""").containsMatchIn(combined))
-        assertFalse(Regex("""\S+@\S+\.\S+""").containsMatchIn(combined))
+        assertTrue(DefaultKnowledge.seedEntries.isEmpty())
+        assertTrue(store.loadEntries().isEmpty())
     }
 
     @Test
     fun supportsAddUpdateDeleteAndReset() {
         val file = tempDir.newFile("knowledge_crud.json").apply { delete() }
         val store = FileKnowledgeStore(file)
-        val initialCount = store.loadEntries().size
+        assertEquals(0, store.loadEntries().size)
 
         val added = store.addEntry("Favorite language", "Kotlin")
-        assertEquals(initialCount + 1, store.loadEntries().size)
+        assertEquals(1, store.loadEntries().size)
 
         // Updating same key replaces rather than duplicating.
         store.addEntry("favorite language", "Python and Kotlin")
-        assertEquals(initialCount + 1, store.loadEntries().size)
+        assertEquals(1, store.loadEntries().size)
         assertTrue(store.loadEntries().any { it.value == "Python and Kotlin" })
 
         store.deleteEntry(added.id)
-        assertEquals(initialCount, store.loadEntries().size)
+        assertEquals(0, store.loadEntries().size)
 
         store.addEntry("Temp fact", "Hello")
         val reset = store.resetDefaults()
-        assertEquals(initialCount, reset.size)
+        assertEquals(0, reset.size)
     }
 
     @Test
     fun formatterProducesCompactPromptAndRespectsMaxChars() {
-        val formatted = KnowledgeFormatter.formatForPrompt(DefaultKnowledge.seedEntries, maxChars = 260)
+        val sample = listOf(
+            KnowledgeEntry("1", "Role", "Android developer"),
+            KnowledgeEntry("2", "Project", "NexTera personal assistant app with voice and actions"),
+            KnowledgeEntry("3", "Extra", "This very long entry should be truncated cleanly when exceeding the prompt budget"),
+        )
+        val formatted = KnowledgeFormatter.formatForPrompt(sample, maxChars = 150)
         assertTrue(formatted.startsWith("Local knowledge base"))
-        assertTrue(formatted.length <= 260)
-        assertTrue(formatted.contains("Shashank Kumar"))
+        assertTrue(formatted.length <= 150)
+        assertTrue(formatted.contains("Android developer"))
+        assertEquals("", KnowledgeFormatter.formatForPrompt(emptyList()))
     }
 }

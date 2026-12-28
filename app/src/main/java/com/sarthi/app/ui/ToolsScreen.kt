@@ -27,6 +27,8 @@ fun ToolsScreen(
     onOpenFiles: () -> Unit,
     onOpenResearch: () -> Unit,
     onOpenImages: () -> Unit,
+    onOpenVoiceStudio: () -> Unit = {},
+    onOpenPdfEditor: () -> Unit = {},
     onOpenRoutines: () -> Unit,
     onOpenReminders: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -73,6 +75,18 @@ fun ToolsScreen(
             title = "Images",
             subtitle = "Generate images using your saved Cloudflare or Gemini key",
             onClick = onOpenImages,
+        )
+        ToolRowCard(
+            iconRes = R.drawable.ic_line_audio,
+            title = "Voice Studio",
+            subtitle = "Turn scripts into playable & downloadable WAV using prebuilt voices",
+            onClick = onOpenVoiceStudio,
+        )
+        ToolRowCard(
+            iconRes = R.drawable.ic_line_files,
+            title = "PDF Editor",
+            subtitle = "Merge, split, rotate, annotate, fill forms, sign & redact locally",
+            onClick = onOpenPdfEditor,
         )
 
         SectionHeaderText("Automate")

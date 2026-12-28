@@ -46,7 +46,7 @@ interface ActionBackend {
 
     suspend fun performScreenshot(): ActionResult = ActionResult.Error("Screenshot not supported.")
     suspend fun performHighlight(id: Int, label: String?): ActionResult = ActionResult.Error("Highlight not supported.")
-    fun performCall(number: String, displayName: String?): ActionResult =
+    fun performCall(number: String, displayName: String?, speakerphone: Boolean = false): ActionResult =
         ActionResult.Error("Calling not supported.")
     fun performWebSearch(query: String): ActionResult =
         ActionResult.Error("Web search not supported.")
@@ -318,7 +318,7 @@ class ActionExecutor(
             is AgentAction.CallContact -> {
                 val contact = resolvedCall
                     ?: return ActionResult.Error("Could not resolve contact \"${action.target}\".")
-                backend.performCall(contact.number, contact.name)
+                backend.performCall(contact.number, contact.name, action.speakerphone)
             }
             AgentAction.ReadScreen, is AgentAction.Wait, is AgentAction.AskUser, is AgentAction.Done ->
                 ActionResult.Error("Unsupported dispatch path")

@@ -89,6 +89,12 @@ interface ChatDao {
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAtMs ASC")
     suspend fun getMessages(conversationId: String): List<ChatMessageEntity>
 
+    @Query("SELECT * FROM messages ORDER BY createdAtMs DESC LIMIT :limit")
+    suspend fun getRecentMessages(limit: Int): List<ChatMessageEntity>
+
+    @Query("DELETE FROM conversations")
+    suspend fun clearAllConversations()
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMessage(message: ChatMessageEntity)
 

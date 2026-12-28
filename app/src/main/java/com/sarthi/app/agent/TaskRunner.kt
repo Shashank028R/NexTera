@@ -128,8 +128,15 @@ class TaskRunner(
     ): TaskUiState {
         val trimmedGoal = (resumeFrom?.goal ?: goal).trim()
         val logs = mutableListOf<TaskStepLog>()
-        var activeModel = primaryModel
+        val (resolvedPrimaryModel, resolvedFallbackModel) =
+            com.sarthi.app.providers.AutoModelRouter.resolveGeminiRestModels(
+                primaryModel = primaryModel,
+                fallbackModel = fallbackModel,
+                preferFlashForTasks = true,
+            )
+        var activeModel = resolvedPrimaryModel
         var rateLimitCooldownSteps = 0
+        var hasExecutedAction = false
         var currentStep = resumeFrom?.currentStep ?: 0
         var lastActionKey: String? = null
         var repeatCount = 0
@@ -322,11 +329,11 @@ class TaskRunner(
                 currentStep++
                 if (rateLimitCooldownSteps > 0) {
                     rateLimitCooldownSteps--
-                    if (rateLimitCooldownSteps == 0 && activeModel != primaryModel) {
-                        activeModel = primaryModel
+                    if (rateLimitCooldownSteps == 0 && activeModel != resolvedPrimaryModel) {
+                        activeModel = resolvedPrimaryModel
                     }
-                } else if (activeModel != primaryModel) {
-                    activeModel = primaryModel
+                } else if (activeModel != resolvedPrimaryModel) {
+                    activeModel = resolvedPrimaryModel
                 }
                 emit(TaskStatus.RUNNING, StepLogKind.INFO, "Calling $activeModel…")
                 val callStartMs = System.currentTimeMillis()
@@ -334,7 +341,10 @@ class TaskRunner(
                 val response = callModelWithBackoff(
                     apiKey = apiKey,
                     currentModel = activeModel,
+                    resolvedPrimaryModel = resolvedPrimaryModel,
+                    resolvedFallbackModel = resolvedFallbackModel,
                     contents = prunedContents,
+                    allowStrongerModelRetry = !hasExecutedAction,
                     isStopped = ::isStopped,
                     onModelSwitch = { newModel, notice, stickyForSteps ->
                         if (stickyForSteps > 0) {
@@ -531,6 +541,15 @@ class TaskRunner(
                         val actionStartMs = System.currentTimeMillis()
                         val result = executeAction(action)
                         val actionElapsedMs = System.currentTimeMillis() - actionStartMs
+                        if (action !is AgentAction.ReadScreen &&
+                            action !is AgentAction.Screenshot &&
+                            action !is AgentAction.ReadNotifications &&
+                            action !is AgentAction.Wait &&
+                            result !is ActionResult.Blocked &&
+                            result !is ActionResult.Denied
+                        ) {
+                            hasExecutedAction = true
+                        }
                         logEvent("TIMING action step=$currentStep tool=${primaryCall.name} elapsed=${actionElapsedMs}ms result=${result.javaClass.simpleName}")
                         if (isStopped() || result is ActionResult.Cancelled) {
                             logEvent("Task cancelled by kill switch at step $currentStep")
@@ -749,7 +768,10 @@ class TaskRunner(
     private suspend fun callModelWithBackoff(
         apiKey: String,
         currentModel: String,
+        resolvedPrimaryModel: String,
+        resolvedFallbackModel: String,
         contents: JsonArray,
+        allowStrongerModelRetry: Boolean,
         isStopped: () -> Boolean,
         onModelSwitch: (String, String, Int) -> Unit,
         onNotice: (String) -> Unit,
@@ -775,14 +797,19 @@ class TaskRunner(
 
             if (result is GenerateStepResult.Error &&
                 (result.isTimeout || result.isTransient) &&
-                model == primaryModel
+                model == resolvedPrimaryModel
             ) {
                 val effectiveFallback = when {
-                    fallbackModel.isNotBlank() && fallbackModel != model -> fallbackModel
+                    resolvedFallbackModel.isNotBlank() && resolvedFallbackModel != model -> resolvedFallbackModel
                     model != GeminiRestClient.DEFAULT_PLANNER_MODEL -> GeminiRestClient.DEFAULT_PLANNER_MODEL
                     else -> ""
                 }
-                if (effectiveFallback.isNotEmpty()) {
+                val blockedAsStrongerAfterAction = effectiveFallback.isNotEmpty() &&
+                    com.sarthi.app.providers.AutoModelRouter.isStrongerModel(effectiveFallback, model) &&
+                    !allowStrongerModelRetry
+                if (blockedAsStrongerAfterAction) {
+                    logEvent("Skipping retry on stronger model $effectiveFallback because an action already ran.")
+                } else if (effectiveFallback.isNotEmpty()) {
                     val reason = if (result.isTimeout) "timed out" else "HTTP ${result.httpCode ?: "error"}"
                     logEvent("$model $reason; retrying once on $effectiveFallback")
                     onModelSwitch(
@@ -801,12 +828,15 @@ class TaskRunner(
 
             triedOn429.add(model)
             val fallbackOn429 = when {
-                fallbackModel.isNotBlank() && fallbackModel !in triedOn429 -> fallbackModel
+                resolvedFallbackModel.isNotBlank() && resolvedFallbackModel !in triedOn429 -> resolvedFallbackModel
                 model != GeminiRestClient.DEFAULT_PLANNER_MODEL &&
                     GeminiRestClient.DEFAULT_PLANNER_MODEL !in triedOn429 -> GeminiRestClient.DEFAULT_PLANNER_MODEL
                 else -> ""
             }
-            if (fallbackOn429.isNotEmpty()) {
+            val blockedAsStrongerAfterAction = fallbackOn429.isNotEmpty() &&
+                com.sarthi.app.providers.AutoModelRouter.isStrongerModel(fallbackOn429, model) &&
+                !allowStrongerModelRetry
+            if (fallbackOn429.isNotEmpty() && !blockedAsStrongerAfterAction) {
                 logEvent("HTTP 429 on $model; immediately switching to $fallbackOn429 (no backoff)")
                 onModelSwitch(
                     fallbackOn429,
@@ -815,6 +845,9 @@ class TaskRunner(
                 )
                 model = fallbackOn429
                 continue
+            }
+            if (blockedAsStrongerAfterAction) {
+                logEvent("HTTP 429 on $model; skipping escalation to stronger model $fallbackOn429 because an action already ran.")
             }
 
             if (attempt >= maxRateLimitRetries) {

@@ -76,7 +76,7 @@ class SafetyGate(
         if (action is AgentAction.CallContact) {
             val recipient = context.resolvedCallLabel?.takeIf { it.isNotBlank() } ?: action.target
             val number = context.resolvedCallNumber?.takeIf { it.isNotBlank() } ?: action.target
-            val actionSummary = "Call $recipient"
+            val actionSummary = if (action.speakerphone) "Call $recipient on speaker" else "Call $recipient"
             return SafetyDecision.Confirm(
                 reason = "Placing a phone call requires your approval.",
                 appLabel = "Phone",
