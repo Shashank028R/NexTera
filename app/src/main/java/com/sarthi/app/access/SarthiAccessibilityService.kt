@@ -1089,6 +1089,9 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
         fun isVoiceApprovalReadoutActive(): Boolean =
             instance?.let { it::overlayManager.isInitialized && it.overlayManager.isVoiceApprovalReadoutActive() } ?: false
 
+        fun isVoiceApprovalReadoutStillPlaying(): Boolean =
+            instance?.let { it::overlayManager.isInitialized && it.overlayManager.isVoiceApprovalReadoutStillPlaying() } ?: false
+
         fun hasActiveVoiceApproval(): Boolean =
             instance?.let { it::overlayManager.isInitialized && it.overlayManager.hasActiveVoiceApproval() } ?: false
 

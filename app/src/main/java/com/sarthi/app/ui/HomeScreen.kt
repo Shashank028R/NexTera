@@ -515,7 +515,7 @@ private fun HeroVoiceOrb(
             ),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                NexTeraLogo(size = 48.dp, animated = !reducedMotion && isRunning)
+                NexTeraLogo(size = 48.dp, animated = !reducedMotion)
             }
         }
     }

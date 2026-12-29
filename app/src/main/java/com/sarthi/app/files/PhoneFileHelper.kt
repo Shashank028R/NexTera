@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import com.sarthi.app.gemini.RequestCounter
 import com.sarthi.app.providers.GeminiProviderClient
 import com.sarthi.app.providers.JobRole
@@ -289,6 +291,103 @@ object PhoneFileHelper {
                     }
                 }
             }
+        }
+    }
+
+    private val WHATSAPP_PACKAGES = listOf("com.whatsapp", "com.whatsapp.w4b")
+
+    private fun resolveUriAndMime(context: Context, entry: FileIndexEntry): Pair<Uri, String>? {
+        val uri = if (entry.isContentUri) {
+            runCatching { Uri.parse(entry.pathOrUri) }.getOrNull()
+        } else {
+            val file = File(entry.pathOrUri)
+            if (!file.exists()) return null
+            runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            }.getOrNull()
+        } ?: return null
+
+        val ext = entry.extension.trim().lowercase(Locale.ROOT)
+        val mime = when (ext) {
+            "pdf" -> "application/pdf"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "doc" -> "application/msword"
+            "txt", "md", "csv" -> "text/plain"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+        }
+        return uri to mime
+    }
+
+    /**
+     * Opens a local file directly in the user's default viewer app (e.g., PDF viewer, Docs, Gallery).
+     * Never reads file bytes into AI and never modifies/deletes the original file.
+     */
+    fun openFile(context: Context, entry: FileIndexEntry): Pair<Boolean, String> {
+        val (uri, mime) = resolveUriAndMime(context, entry)
+            ?: return false to "Could not prepare a safe link to open \"${entry.displayName}\"."
+
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return runCatching {
+            context.startActivity(viewIntent)
+            true to "Opened \"${entry.displayName}\"."
+        }.getOrElse { e ->
+            false to "No app found to open \"${entry.displayName}\" (${e.javaClass.simpleName})."
+        }
+    }
+
+    /**
+     * Opens WhatsApp's share screen with the local file attached (and targeted to the contact's
+     * JID when [recipientDigits] is a valid phone number).
+     * MUST only be called AFTER explicit user approval via SafetyGate / requestMessageApproval.
+     * Never reads file bytes into AI and never claims delivery succeeded.
+     */
+    fun shareFileToWhatsApp(
+        context: Context,
+        entry: FileIndexEntry,
+        recipientName: String,
+        recipientDigits: String,
+        caption: String? = null,
+    ): Pair<Boolean, String> {
+        val waPkg = WHATSAPP_PACKAGES.firstOrNull { pkg ->
+            runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+        } ?: return false to "WhatsApp is not installed on this device."
+
+        val (uri, mime) = resolveUriAndMime(context, entry)
+            ?: return false to "Could not prepare \"${entry.displayName}\" for sharing (it may have been moved or deleted)."
+
+        runCatching {
+            context.grantUriPermission(waPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val cleanDigits = com.sarthi.app.fastactions.FastActionLinks.normalizeWhatsAppDigits(recipientDigits)
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            setPackage(waPkg)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri(entry.displayName, uri)
+            if (cleanDigits.length >= 7) {
+                putExtra("jid", "$cleanDigits@s.whatsapp.net")
+            }
+            if (!caption.isNullOrBlank()) {
+                putExtra(Intent.EXTRA_TEXT, caption.trim())
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return runCatching {
+            context.startActivity(shareIntent)
+            val targetNote = if (cleanDigits.length >= 7) {
+                "for $recipientName"
+            } else {
+                "— please select $recipientName in WhatsApp"
+            }
+            true to "Opened WhatsApp share preview with \"${entry.displayName}\" $targetNote. Review and tap Send in WhatsApp to finish."
+        }.getOrElse { e ->
+            false to "Could not share \"${entry.displayName}\" to WhatsApp (${e.javaClass.simpleName})."
         }
     }
 }

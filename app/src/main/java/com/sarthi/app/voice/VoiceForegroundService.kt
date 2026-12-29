@@ -107,10 +107,15 @@ class VoiceForegroundService : Service() {
         }
 
         fun stop(context: Context) {
+            // Stop session immediately in-process so STOP never silently fails if FGS state lags.
+            VoiceSessionManager.stop()
             val intent = Intent(context, VoiceForegroundService::class.java).apply {
                 action = ACTION_STOP
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
+                .onFailure {
+                    runCatching { context.stopService(Intent(context, VoiceForegroundService::class.java)) }
+                }
         }
     }
 }

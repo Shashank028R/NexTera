@@ -234,9 +234,11 @@ class Phase17Test {
     fun supportsAllRequestedAllowPhrasesAndDeniesNegatedSend() {
         var nowMs = 5_000L
         val ctrl = VoiceApprovalController(clockMs = { nowMs })
-        for (phrase in listOf("allow", "send", "yes", "haan", "bhej do", "हाँ", "भेज दो")) {
+        for (phrase in listOf("allow", "send", "yes", "haan", "han", "bhej do", "bhejdo", "bhejo", "send the message", "haan ji", "हाँ", "भेज दो", "भेजो")) {
             val ch = ctrl.startChallenge(messageConfirm())
+            assertTrue(ctrl.isReadoutStillPlaying())
             ctrl.markReadoutFinished(ch.challengeId)
+            assertFalse(ctrl.isReadoutStillPlaying())
             nowMs += VoiceApprovalController.ECHO_GUARD_TAIL_MS + 100L
             val res = ctrl.submitTranscript(
                 transcript = phrase,

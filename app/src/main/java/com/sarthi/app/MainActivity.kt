@@ -149,6 +149,9 @@ class MainActivity : ComponentActivity() {
             fastActionHandler = { input ->
                 com.sarthi.app.fastactions.FastActionExecutor.tryExecute(applicationContext, input)
             },
+            routineTriggerResolver = { input ->
+                FileRoutinesStore.create(applicationContext).findByTrigger(input)
+            },
             logEvent = { message -> Log.i(TAG, message) },
         )
     }
@@ -754,7 +757,12 @@ class MainActivity : ComponentActivity() {
                                 onResumeTask = viewModel::resumeTask,
                                 onDiscardPausedTask = viewModel::discardPausedTask,
                                 onToggleMute = { VoiceSessionManager.toggleMute() },
-                                onEndVoice = { VoiceForegroundService.stop(this@MainActivity) },
+                                onEndVoice = {
+                                    viewModel.stopTask()
+                                    chatViewModel.stopGenerating()
+                                    SarthiAccessibilityService.triggerKillSwitch()
+                                    VoiceForegroundService.stop(this@MainActivity)
+                                },
                                 onOpenSettings = viewModel::openSettings,
                                 onOpenHistory = viewModel::openHistory,
                                 initialShowKeyboard = openKeyboardRequest > 0,

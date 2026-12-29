@@ -93,6 +93,15 @@ class InstructionsRoutinesHistoryTest {
         assertEquals("Bedtime", store.findByTrigger("Good night")?.name)
     }
 
+    @Test
+    fun routines_normalizeCommandMatchesUnnormalizedLegacyTriggers() {
+        val norm = FileRoutinesStore.normalizeCommand("  Good,  Morning!! ")
+        assertEquals("good morning", norm)
+        val store = FileRoutinesStore(tempDir.newFile("routines_norm.json").apply { delete() })
+        assertNotNull(store.findByTrigger("GOOD   MORNING."))
+        assertNull(store.findByTrigger("good morning and turn off wifi"))
+    }
+
     // ---- 3. History Recall & Secret Filtering ----
 
     @Test

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -36,12 +37,14 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sarthi.app.data.EncryptedApiKeyStore
 import com.sarthi.app.gemini.QuotaDashboardState
@@ -78,15 +81,15 @@ fun VoiceStudioScreen(
     val apiKey = remember(context) { EncryptedApiKeyStore.create(context).loadKey().orEmpty() }
     val ttsClient = remember { GeminiTtsClient() }
 
-    var script by remember { mutableStateOf(initialScript) }
+    var script by rememberSaveable { mutableStateOf(initialScript) }
     androidx.compose.runtime.LaunchedEffect(initialScript) {
         if (initialScript.isNotBlank()) {
             script = initialScript
             onPrefillConsumed()
         }
     }
-    var selectedVoice by remember { mutableStateOf(GeminiTtsVoices.DEFAULT_VOICE) }
-    var style by remember { mutableStateOf("") }
+    var selectedVoice by rememberSaveable { mutableStateOf(GeminiTtsVoices.DEFAULT_VOICE) }
+    var style by rememberSaveable { mutableStateOf("") }
     var isGenerating by remember { mutableStateOf(false) }
     var isPreviewing by remember { mutableStateOf(false) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
@@ -209,6 +212,7 @@ fun VoiceStudioScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -233,6 +237,8 @@ fun VoiceStudioScreen(
                             "${GeminiTtsVoices.PRIMARY_MODEL} → lite fallback",
                             style = MaterialTheme.typography.titleSmall,
                             color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             "Audio today: ${quotaDashboard.audio.usedToday} • ${quotaDashboard.audio.statusLabel} • Prebuilt voices only",

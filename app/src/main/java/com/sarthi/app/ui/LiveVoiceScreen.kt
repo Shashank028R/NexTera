@@ -14,12 +14,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -130,7 +133,8 @@ fun LiveVoiceScreen(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         Column(
             modifier = Modifier
@@ -138,7 +142,7 @@ fun LiveVoiceScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Top bar: clear Back/Close control + STOP always reachable
+            // Top bar: clear Back/Close control + STOP always reachable and never clipped
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -155,40 +159,77 @@ fun LiveVoiceScreen(
                     border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         NexTeraLineIcon(
                             iconRes = R.drawable.ic_line_back,
                             tint = Color.White,
                             size = 18.dp,
                         )
-                        Text("Close", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "Close",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
 
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
                 ) {
                     TextButton(
                         onClick = onOpenHistory,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("History", color = NexTeraColors.TextSecondary) }
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            "History",
+                            color = NexTeraColors.TextSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     TextButton(
                         onClick = onOpenSettings,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Settings", color = NexTeraColors.TextSecondary) }
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            "Settings",
+                            color = NexTeraColors.TextSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Button(
                         onClick = onEndVoice,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NexTeraColors.IndicatorRed,
                             contentColor = Color.White,
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("STOP", fontWeight = FontWeight.Bold) }
+                    ) {
+                        Text(
+                            "STOP",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
 

@@ -44,22 +44,30 @@ object ExistingChatMatcher {
 
     private val NON_EXISTING_SECTION_HEADERS = listOf(
         "more accounts",
-        "suggested",
-        "accounts",
+        "suggested accounts",
+        "suggested for you",
         "people you may know",
-        "discover",
         "contacts on whatsapp",
+        "other contacts",
         "not on whatsapp",
         "invite to whatsapp",
         "global search",
         "other people",
-        "channels",
+        "discover more",
+        "channels to follow",
+        "find channels",
+    )
+
+    private val EXISTING_SECTION_HEADERS = setOf(
+        "chats", "all", "unread", "favorites", "favourites", "groups",
+        "messages", "primary", "general", "existing chats",
     )
 
     private val IGNORE_ROW_LABELS = setOf(
         "search", "chats", "calls", "updates", "communities", "back", "camera",
         "new chat", "new message", "home", "reels", "profile", "direct", "messages",
         "primary", "general", "requests", "notes", "your note", "meta ai",
+        "channels", "unread", "favorites", "favourites", "groups", "all", "archived",
     )
 
     fun levenshteinDistance(a: String, b: String): Int {
@@ -170,14 +178,97 @@ object ExistingChatMatcher {
     }
 
     /**
+     * Returns true when a node looks like a profile-picture / avatar icon inside a chat list
+     * (e.g., WhatsApp's clickable `ImageView` whose `desc` equals the contact/group name).
+     * Tapping these opens the profile photo lightbox instead of the conversation.
+     */
+    internal fun isLikelyAvatarNode(
+        className: String,
+        text: String,
+        desc: String,
+        bounds: List<Int>,
+    ): Boolean {
+        val cls = className.lowercase(Locale.ROOT)
+        val isImageClass = cls.contains("imageview") || cls.contains("imagebutton") || cls.endsWith("image")
+        if (!isImageClass) return false
+        // Avatars carry no visible text (only contentDescription with the contact/group name).
+        if (text.isNotBlank() || desc.isBlank()) return false
+        if (bounds.size == 4) {
+            val w = (bounds[2] - bounds[0]).coerceAtLeast(0)
+            val h = (bounds[3] - bounds[1]).coerceAtLeast(0)
+            // Small/square image icon (or left-edge avatar thumbnail).
+            if (w in 1..260 && h in 1..260) return true
+            if (w > 0 && h > 0 && (w.toFloat() / h.toFloat()) in 0.65f..1.55f && w < 360) return true
+        }
+        return true
+    }
+
+    private fun isRowContainerClass(className: String): Boolean {
+        val cls = className.lowercase(Locale.ROOT)
+        return cls.contains("relativelayout") ||
+            cls.contains("linearlayout") ||
+            cls.contains("constraintlayout") ||
+            cls.contains("framelayout") ||
+            cls.contains("viewgroup") ||
+            cls.contains("view")
+    }
+
+    private fun looksLikeTimestampOrCount(text: String): Boolean {
+        val t = text.trim()
+        if (t.matches(Regex("""^\d{1,2}:\d{2}(\s*[apAP][mM])?$"""))) return true
+        if (t.equals("yesterday", ignoreCase = true) || t.equals("today", ignoreCase = true)) return true
+        if (t.matches(Regex("""^\d{1,2}/\d{1,2}/\d{2,4}$"""))) return true
+        if (t.matches(Regex("""^\d+\s+unread\s+messages?$""", RegexOption.IGNORE_CASE))) return true
+        return false
+    }
+
+    private fun containsBounds(outer: List<Int>, inner: List<Int>): Boolean {
+        if (outer.size != 4 || inner.size != 4) return false
+        return outer[0] <= inner[0] + 6 &&
+            outer[1] <= inner[1] + 6 &&
+            outer[2] >= inner[2] - 6 &&
+            outer[3] >= inner[3] - 6
+    }
+
+    /**
      * Parses visible inbox rows from WhatsApp/Instagram/messaging screen JSON.
-     * Any rows appearing BELOW section headers like "More accounts", "Suggested", or
-     * "Contacts on WhatsApp" are marked `isExistingChat = false` so new profiles are never auto-messaged.
+     * - NEVER returns a profile-picture / avatar `ImageView` (in WhatsApp groups the avatar
+     *   appears before the title TextView with `clickable=true` and `desc=<group name>`).
+     * - Prefers the non-avatar chat title `TextView` or wide clickable row container.
+     * - Any rows appearing BELOW section headers like "More accounts", "Suggested", or
+     *   "Contacts on WhatsApp" are marked `isExistingChat = false`.
      */
     fun parseInboxCandidatesFromScreenJson(screenJson: String): List<ChatCandidate> {
         val nodes = runCatching {
             json.parseToJsonElement(screenJson).jsonObject["nodes"]?.jsonArray
         }.getOrNull() ?: return emptyList()
+
+        // Collect (1) wide single-row clickable containers and (2) avatar ImageView bounds so
+        // non-clickable title TextViews (common in WhatsApp groups & Instagram DMs) are ALWAYS
+        // found while NEVER picking the avatar ImageView itself.
+        val clickableRowBounds = mutableListOf<Pair<Int, List<Int>>>()
+        val avatarBounds = mutableListOf<List<Int>>()
+        for (el in nodes) {
+            val obj = el.jsonObject
+            val cls = obj["class"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val text = obj["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val desc = obj["desc"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val clickable = obj["clickable"]?.jsonPrimitive?.contentOrNull == "true"
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: -1
+            val bounds = obj["bounds"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull?.toIntOrNull() }.orEmpty()
+            if (isLikelyAvatarNode(cls, text, desc, bounds)) {
+                if (bounds.size == 4) avatarBounds.add(bounds)
+                continue
+            }
+            if (clickable && isRowContainerClass(cls) && bounds.size == 4) {
+                val width = bounds[2] - bounds[0]
+                val height = bounds[3] - bounds[1]
+                // Single chat row height only (supports large font/display sizes while excluding full-screen lists).
+                if (width >= 400 && height in 70..600) {
+                    clickableRowBounds.add(id to bounds)
+                }
+            }
+        }
 
         val out = mutableListOf<ChatCandidate>()
         var inNonExistingSection = false
@@ -185,32 +276,74 @@ object ExistingChatMatcher {
 
         for (el in nodes) {
             val obj = el.jsonObject
+            val cls = obj["class"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val text = obj["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val desc = obj["desc"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val bounds = obj["bounds"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull?.toIntOrNull() }.orEmpty()
+            val clickable = obj["clickable"]?.jsonPrimitive?.contentOrNull == "true"
+
+            // Skip profile-picture ImageViews completely so tapping a group/contact NEVER opens its photo.
+            if (isLikelyAvatarNode(cls, text, desc, bounds)) continue
+
             val label = text.ifEmpty { desc }
             if (label.isEmpty() || label.length > 80) continue
             val lower = label.lowercase(Locale.ROOT)
-            if (NON_EXISTING_SECTION_HEADERS.any { lower == it || lower.startsWith(it) }) {
+            // Only treat NON-clickable exact headers as section markers (never a group/tab/filter chip!).
+            if (!clickable && NON_EXISTING_SECTION_HEADERS.any { lower == it }) {
                 inNonExistingSection = true
                 continue
             }
+            if (!clickable && lower in EXISTING_SECTION_HEADERS) {
+                inNonExistingSection = false
+                continue
+            }
             if (lower in IGNORE_ROW_LABELS) continue
-            val clickable = obj["clickable"]?.jsonPrimitive?.contentOrNull == "true"
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: -1
-            if (!clickable && !label.startsWith("@")) continue
-            val cleanKey = lower
-            if (!seen.add(cleanKey)) continue
+            if (looksLikeTimestampOrCount(label)) continue
 
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: -1
+            val enclosingRow = if (!clickable && bounds.size == 4) {
+                clickableRowBounds
+                    .filter { (_, rowBounds) -> containsBounds(rowBounds, bounds) }
+                    .minByOrNull { (_, rowBounds) ->
+                        (rowBounds[2] - rowBounds[0]).toLong() * (rowBounds[3] - rowBounds[1]).toLong()
+                    }
+            } else {
+                null
+            }
+            val besideAvatar = !clickable && bounds.size == 4 && isTitleBesideAvatar(cls, bounds, avatarBounds)
+
+            // Accept clickable non-avatar nodes, @usernames, title TextViews inside a clickable chat row,
+            // or non-clickable title TextViews positioned right beside an avatar ImageView.
+            if (!clickable && enclosingRow == null && !besideAvatar && !label.startsWith("@")) continue
+            if (!seen.add(lower)) continue
+
+            // Tap the enclosing wide chat row container when available (guaranteed to open chat, never avatar);
+            // otherwise tap the title TextView (performTap walks up to its clickable row parent).
+            val targetNodeId = enclosingRow?.first?.takeIf { it > 0 } ?: id
             val username = if (label.startsWith("@")) label else ""
             out.add(
                 ChatCandidate(
                     displayName = label,
                     username = username,
-                    nodeId = id,
+                    nodeId = targetNodeId,
                     isExistingChat = !inNonExistingSection,
                 ),
             )
         }
         return out
+    }
+
+    private fun isTitleBesideAvatar(
+        className: String,
+        textBounds: List<Int>,
+        avatarBoundsList: List<List<Int>>,
+    ): Boolean {
+        if (!className.lowercase(Locale.ROOT).contains("textview")) return false
+        val textCenterY = (textBounds[1] + textBounds[3]) / 2
+        return avatarBoundsList.any { av ->
+            val horizontallyAfter = textBounds[0] >= av[2] - 24
+            val verticallyAligned = textCenterY in (av[1] - 20)..(av[3] + 20)
+            horizontallyAfter && verticallyAligned
+        }
     }
 }

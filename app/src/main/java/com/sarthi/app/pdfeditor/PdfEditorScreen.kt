@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,7 +94,7 @@ fun PdfEditorScreen(
     var docInfo by remember { mutableStateOf<PdfDocInfo?>(null) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var currentPageIdx by remember { mutableIntStateOf(0) }
-    var commandText by remember { mutableStateOf("") }
+    var commandText by rememberSaveable { mutableStateOf("") }
     var isBusy by remember { mutableStateOf(false) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
     var warningNotice by remember { mutableStateOf<String?>(null) }
@@ -108,9 +109,9 @@ fun PdfEditorScreen(
     var showFormDialog by remember { mutableStateOf(false) }
     var showAddTextDialog by remember { mutableStateOf(false) }
     var showReplaceDialog by remember { mutableStateOf(false) }
-    var addTextDraft by remember { mutableStateOf("") }
-    var findDraft by remember { mutableStateOf("") }
-    var replaceDraft by remember { mutableStateOf("") }
+    var addTextDraft by rememberSaveable { mutableStateOf("") }
+    var findDraft by rememberSaveable { mutableStateOf("") }
+    var replaceDraft by rememberSaveable { mutableStateOf("") }
     val formDrafts = remember { mutableStateMapOf<String, String>() }
 
     suspend fun reloadPreview(file: File, pageIdx: Int) {

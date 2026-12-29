@@ -96,6 +96,7 @@ class MainViewModel(
     private val saveModelConfig: (ModelSettings) -> Unit = { },
     private val loadCustomInstructions: () -> String = { "" },
     private val fastActionHandler: (suspend (String) -> com.sarthi.app.fastactions.FastActionOutcome)? = null,
+    private val routineTriggerResolver: ((String) -> com.sarthi.app.extras.RoutineItem?)? = null,
     private val logEvent: (String) -> Unit = {},
 ) : ViewModel() {
 
@@ -401,11 +402,24 @@ class MainViewModel(
             return
         }
 
+        // Whole-command routine trigger check BEFORE Fast Actions / planner (risky steps still require approval).
+        val effectiveGoal = if (resumeFrom == null) {
+            val matchedRoutine = routineTriggerResolver?.invoke(goal)
+            if (matchedRoutine != null) {
+                logEvent("Routine trigger matched: ${matchedRoutine.name}")
+                matchedRoutine.goal
+            } else {
+                goal
+            }
+        } else {
+            goal
+        }
+
         // Fast actions layer FIRST (Direct API -> Notification Quick Reply -> Deep Link) with zero planner call.
-        if (resumeFrom == null && fastActionHandler != null && com.sarthi.app.fastactions.FastActionParser.parse(goal) != null) {
+        if (resumeFrom == null && fastActionHandler != null && com.sarthi.app.fastactions.FastActionParser.parse(effectiveGoal) != null) {
             activeTaskJob?.cancel()
             activeTaskJob = viewModelScope.launch {
-                val outcome = fastActionHandler.invoke(goal)
+                val outcome = fastActionHandler.invoke(effectiveGoal)
                 if (outcome.isHandled()) {
                     val (status, modelLabel) = when (outcome) {
                         is com.sarthi.app.fastactions.FastActionOutcome.Executed ->
@@ -423,7 +437,7 @@ class MainViewModel(
                     _uiState.update {
                         it.copy(
                             taskState = finalState,
-                            latestResultCard = ResultCardParser.fromTaskState(goal, finalState) ?: it.latestResultCard,
+                            latestResultCard = ResultCardParser.fromTaskState(effectiveGoal, finalState) ?: it.latestResultCard,
                         )
                     }
                     return@launch
@@ -437,7 +451,7 @@ class MainViewModel(
 
         // In Auto mode, run simple whole commands locally with ZERO model call (still goes through SafetyGate).
         if (resumeFrom == null && com.sarthi.app.providers.AutoModelRouter.isAuto(configuredPrimary)) {
-            val local = com.sarthi.app.providers.AutoModelRouter.matchLocalCommand(goal)
+            val local = com.sarthi.app.providers.AutoModelRouter.matchLocalCommand(effectiveGoal)
             if (local != null) {
                 activeTaskJob?.cancel()
                 activeTaskJob = viewModelScope.launch {
@@ -547,7 +561,7 @@ class MainViewModel(
             },
             logEvent = logEvent,
             onStateUpdate = { newState ->
-                val resultCard = ResultCardParser.fromTaskState(goal, newState)
+                val resultCard = ResultCardParser.fromTaskState(effectiveGoal, newState)
                 _uiState.update {
                     it.copy(
                         taskState = newState,
@@ -562,7 +576,7 @@ class MainViewModel(
         activeTaskJob?.cancel()
         activeTaskJob = viewModelScope.launch {
             killSwitch.registerJob(coroutineContext[Job]!!)
-            runner.runTask(apiKey = apiKey, goal = goal, resumeFrom = resumeFrom)
+            runner.runTask(apiKey = apiKey, goal = effectiveGoal, resumeFrom = resumeFrom)
             refreshPersistedState()
         }
     }
@@ -692,6 +706,7 @@ class MainViewModel(
         private val saveModelConfig: (ModelSettings) -> Unit,
         private val loadCustomInstructions: () -> String = { "" },
         private val fastActionHandler: (suspend (String) -> com.sarthi.app.fastactions.FastActionOutcome)? = null,
+        private val routineTriggerResolver: ((String) -> com.sarthi.app.extras.RoutineItem?)? = null,
         private val logEvent: (String) -> Unit,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -706,6 +721,7 @@ class MainViewModel(
                 saveModelConfig = saveModelConfig,
                 loadCustomInstructions = loadCustomInstructions,
                 fastActionHandler = fastActionHandler,
+                routineTriggerResolver = routineTriggerResolver,
                 logEvent = logEvent,
             ) as T
         }

@@ -218,5 +218,95 @@ class NexTeraNotificationListenerService : NotificationListenerService() {
                 ActionResult.Error("Quick reply failed: ${err.message ?: err.javaClass.simpleName}")
             }
         }
+
+        /**
+         * Opens a specific active notification directly via its own `contentIntent`
+         * (instead of merely launching the app's home screen).
+         * Strictly excludes blocked banking/UPI/password-manager apps and this app itself.
+         * Never logs notification titles or text.
+         */
+        fun openNotification(
+            context: Context,
+            query: String,
+        ): ActionResult {
+            if (!isEnabledInSettings(context)) {
+                return ActionResult.Error(
+                    "Notification Access is not enabled. Enable \"NexTera Notification Access\" in Settings first.",
+                )
+            }
+            val service = instance
+                ?: return ActionResult.Error("Notification listener is reconnecting. Try again in a moment.")
+
+            val blocked = SharedPreferencesBlockedPackagesStore.create(context).getBlockedPackages()
+            val active = runCatching { service.activeNotifications }.getOrNull() ?: emptyArray()
+            val pm = context.packageManager
+            val cleanQuery = query.trim().lowercase(Locale.ROOT)
+
+            data class Candidate(
+                val pkg: String,
+                val appLabel: String,
+                val title: String,
+                val postedAt: Long,
+                val contentIntent: android.app.PendingIntent,
+                val score: Int,
+            )
+
+            val candidates = mutableListOf<Candidate>()
+            for (sbn in active) {
+                val pkg = sbn.packageName.orEmpty()
+                if (pkg.isEmpty() || pkg == context.packageName || pkg in blocked) continue
+                val n = sbn.notification ?: continue
+                if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) continue
+                val pi = n.contentIntent ?: continue
+                val extras = n.extras
+                val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+                val text = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+                    .ifBlank { extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty() }
+                val appLabel = runCatching {
+                    pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+                }.getOrDefault(pkg)
+
+                if (NotificationReader.isLikelyOtpOrSensitive(title, text)) continue
+
+                val score = if (cleanQuery.isEmpty()) {
+                    if (sbn.isOngoing) 0 else 1
+                } else {
+                    val tLow = title.lowercase(Locale.ROOT)
+                    val aLow = appLabel.lowercase(Locale.ROOT)
+                    val bLow = text.lowercase(Locale.ROOT)
+                    when {
+                        tLow == cleanQuery -> 4
+                        tLow.contains(cleanQuery) -> 3
+                        aLow.contains(cleanQuery) -> 2
+                        bLow.contains(cleanQuery) -> 1
+                        else -> 0
+                    }
+                }
+                if (score > 0) {
+                    candidates.add(Candidate(pkg, appLabel, title, sbn.postTime, pi, score))
+                }
+            }
+
+            if (candidates.isEmpty()) {
+                return ActionResult.Error(
+                    if (cleanQuery.isEmpty()) "No openable notification found (protected notifications are hidden)."
+                    else "No openable notification matched \"$query\" (protected notifications are hidden).",
+                )
+            }
+
+            val best = candidates.sortedWith(compareByDescending<Candidate> { it.score }.thenByDescending { it.postedAt }).first()
+            return runCatching {
+                val opts = android.app.ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(
+                        android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                    )
+                    .toBundle()
+                best.contentIntent.send(context, 0, null, null, null, null, opts)
+                Log.i(TAG, "Opened notification via contentIntent pkg=${best.pkg}")
+                ActionResult.Success("Opened the ${best.appLabel} notification.")
+            }.getOrElse { err ->
+                ActionResult.Error("Could not open notification (${err.javaClass.simpleName}).")
+            }
+        }
     }
 }

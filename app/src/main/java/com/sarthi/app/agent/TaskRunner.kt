@@ -1022,6 +1022,8 @@ class TaskRunner(
             14. To call a contact or phone number, call call_contact(target) directly (brief confirmation accepts spoken "allow" after readout or tap before dialing).
             15. To search the web / Google / Chrome and show results, call web_search(query) directly in one step instead of opening Chrome and typing manually.
             16. Check every step's result carefully. If an unexpected popup or dialog appears (cookie prompt, update dialog, promo), dismiss it safely or replan; if unsure whether dismissing could lose data or grant permission, call ask_user(question).
+            17. IMPORTANT — In WhatsApp, Instagram, or messaging chat lists/search results (especially WhatsApp GROUPS), NEVER tap an ImageView / avatar / profile picture (small square icon on the left side, even when its desc equals the group or contact name — tapping it only opens the profile photo!). Always tap the chat title TextView or the wide chat row container (RelativeLayout/LinearLayout) to open the conversation. If a profile photo preview opens accidentally, call back() immediately and tap the text row instead—never tap the same ImageView again.
+            18. IMPORTANT — When toggling ANY setting (Wi-Fi, Bluetooth, Dark mode, Hotspot, Auto-rotate, Location, Battery saver, etc.), check the switch's `checked` state first: if it is already in the requested state, do NOT tap it — call done() immediately. Otherwise tap the switch ONCE, verify it changed, and call done() immediately. Never perform extra taps, open unrelated menus, or tell the user to toggle a normal setting themselves.
         """.trimIndent()
     }
 }

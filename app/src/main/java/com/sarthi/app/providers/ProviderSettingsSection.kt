@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.sarthi.app.ui.NexTeraColors
@@ -112,11 +113,15 @@ fun ProviderSettingsSection(
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                         color = NexTeraColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         "${entry.maskedDisplay()} • ${if (entry.isPaid) "Paid" else "Free"} • ${if (entry.isEnabled) "Enabled" else "Disabled"}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = NexTeraColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }

@@ -719,6 +719,9 @@ class SafetyOverlayManager(
     fun isVoiceApprovalReadoutActive(): Boolean =
         approvalController.isReadoutOrTailActive() || (!liveVoiceModeActive && readoutSpeaker.isSpeaking())
 
+    fun isVoiceApprovalReadoutStillPlaying(): Boolean =
+        approvalController.isReadoutStillPlaying() || (!liveVoiceModeActive && readoutSpeaker.isSpeaking())
+
     fun hasActiveVoiceApproval(): Boolean =
         approvalController.isAwaitingVoiceApproval()
 
@@ -753,6 +756,20 @@ class SafetyOverlayManager(
                 TAG,
                 "Voice approval check: decision=${result.decision} approved=${result.approved} reason=${result.rejectedReason}",
             )
+            if (!result.approved) {
+                val hint = when (result.rejectedReason) {
+                    ApprovalRejectionReason.SPEAKER_PLAYING -> "Speaker audio active — say Send again or tap Allow"
+                    ApprovalRejectionReason.ECHO_TAIL -> "Please repeat Send / Bhej do or tap Allow"
+                    ApprovalRejectionReason.DEVICE_LOCKED -> "Unlock phone first to approve"
+                    else -> null
+                }
+                if (hint != null) {
+                    activeConfirmBadgeUpdater?.invoke(
+                        hint,
+                        approvalController.activeChallenge()?.expiresAtMs ?: (System.currentTimeMillis() + 5_000L),
+                    )
+                }
+            }
         }
         return result
     }
@@ -1533,7 +1550,7 @@ class SafetyOverlayManager(
 
     private fun defaultStatusLabel(): String = when (effectiveVisualState()) {
         NexTeraVisualState.ERROR -> "Error"
-        NexTeraVisualState.CONNECTING -> "Connecting…"
+        NexTeraVisualState.CONNECTING -> "Connecting to NexTera Server…"
         NexTeraVisualState.SPEAKING -> "Speaking"
         NexTeraVisualState.THINKING -> "Thinking…"
         NexTeraVisualState.ACTING -> "Acting"
@@ -1810,7 +1827,7 @@ class SafetyOverlayManager(
         } else {
             when (effectiveVisualState()) {
                 NexTeraVisualState.LISTENING -> if (lastMuted) "Mic muted. Tap Talk or Type." else "Listening… speak naturally."
-                NexTeraVisualState.CONNECTING -> "Connecting to Gemini Live…"
+                NexTeraVisualState.CONNECTING -> "Connecting to NexTera Server…"
                 NexTeraVisualState.THINKING -> "Thinking…"
                 NexTeraVisualState.ACTING -> "Running task on screen…"
                 NexTeraVisualState.ERROR -> "Voice error — tap Talk or Stop."

@@ -69,12 +69,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -106,11 +108,16 @@ fun ChatScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val localDisplayName = remember(context) {
+        runCatching {
+            com.sarthi.app.profile.LocalProfileStore.create(context).load().displayName.trim()
+        }.getOrDefault("")
+    }
     val listState = rememberLazyListState()
     var showConversationsSheet by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ConversationEntity?>(null) }
-    var renameDraft by remember { mutableStateOf("") }
+    var renameDraft by rememberSaveable { mutableStateOf("") }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -163,6 +170,7 @@ fun ChatScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .imePadding()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -209,6 +217,7 @@ fun ChatScreen(
                             Text(
                                 text = conv.title,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                 modifier = Modifier.weight(1f),
@@ -259,8 +268,9 @@ fun ChatScreen(
                 ),
                 title = {
                     Text(
-                        conversations.firstOrNull { it.id == uiState.activeConversationId }?.title ?: "Chat",
+                        text = localDisplayName.ifBlank { "NexTera" },
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 },
                 navigationIcon = {},

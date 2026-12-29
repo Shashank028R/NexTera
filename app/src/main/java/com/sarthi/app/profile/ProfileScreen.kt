@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,9 +49,9 @@ fun ProfileScreen(
     val store = remember(context) { LocalProfileStore.create(context) }
     val initial = remember { store.load() }
 
-    var name by remember { mutableStateOf(initial.displayName) }
-    var language by remember { mutableStateOf(initial.preferredLanguage) }
-    var notes by remember { mutableStateOf(initial.notes) }
+    var name by rememberSaveable { mutableStateOf(initial.displayName) }
+    var language by rememberSaveable { mutableStateOf(initial.preferredLanguage) }
+    var notes by rememberSaveable { mutableStateOf(initial.notes) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showDeleteDialog by remember { mutableStateOf(false) }
 
@@ -83,6 +85,7 @@ fun ProfileScreen(
             .background(Color.Black)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),

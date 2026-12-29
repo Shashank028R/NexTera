@@ -101,4 +101,23 @@ class FastActionTest {
         )
         assertTrue(outcome.displaySummary().contains("delivery not verified"))
     }
+
+    @Test
+    fun findsWifiAndBluetoothToggleSwitchesAndDetectsCheckedState() {
+        val wifiPanel = """{"package":"com.android.systemui","nodes":[{"id":1,"class":"TextView","text":"Wi-Fi","bounds":[0,0,100,40]},{"id":2,"class":"Switch","text":"On","checked":true,"clickable":true,"bounds":[800,0,1000,40]}]}"""
+        val wifiToggle = FastActionExecutor.findConnectivityToggle(wifiPanel, ConnectivityKind.WIFI)
+        assertEquals(2, wifiToggle?.nodeId)
+        assertEquals(true, wifiToggle?.currentChecked)
+
+        val btSettings = """{"package":"com.android.settings","nodes":[{"id":10,"class":"TextView","text":"Bluetooth","bounds":[0,100,300,160]},{"id":11,"class":"Switch","checked":false,"clickable":true,"bounds":[800,100,1000,160]}]}"""
+        val btToggle = FastActionExecutor.findConnectivityToggle(btSettings, ConnectivityKind.BLUETOOTH)
+        assertEquals(11, btToggle?.nodeId)
+        assertEquals(false, btToggle?.currentChecked)
+
+        // Single switch fallback when label is generic "Use"
+        val singleSwitch = """{"package":"com.android.systemui","nodes":[{"id":5,"class":"Switch","text":"Off","checked":false,"clickable":true,"bounds":[800,0,1000,40]}]}"""
+        val fallback = FastActionExecutor.findConnectivityToggle(singleSwitch, ConnectivityKind.WIFI)
+        assertEquals(5, fallback?.nodeId)
+        assertEquals(false, fallback?.currentChecked)
+    }
 }

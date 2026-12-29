@@ -187,12 +187,15 @@ object VoiceSessionManager {
 
     @Volatile
     private var lastRoutineTriggerAtMs: Long = 0L
+    private var lastLiveUpdateKey: String = ""
+    private var lastLiveUpdateAtMs: Long = 0L
 
     private val fallbackKillSwitch = KillSwitchController()
     private val userTranscriptBuffer = StringBuilder()
     private val modelTranscriptBuffer = StringBuilder()
     private val approvalTranscriptBuffer = StringBuilder()
     private var approvalTranscriptFlushJob: Job? = null
+    private var approvalTranscriptWasSpeakerActive = false
 
     fun start(context: Context): Boolean {
         if (_uiState.value.isRunning) return true
@@ -285,18 +288,22 @@ object VoiceSessionManager {
             SarthiAccessibilityService.pendingConfirmNotice.collect { notice ->
                 approvalTranscriptFlushJob?.cancel()
                 approvalTranscriptBuffer.clear()
+                approvalTranscriptWasSpeakerActive = false
                 userTranscriptBuffer.clear()
                 if (!notice.isNullOrBlank()) {
                     if (notice.startsWith("VOICE_ELIGIBLE|")) {
                         Log.i(TAG, "Voice-eligible confirmation shown inside main bubble; Gemini Live voice will ask once")
                         val readoutQuestion = notice.removePrefix("VOICE_ELIGIBLE|")
                         if (!callContactPromptSentForCurrentCard) {
-                            client.sendTextUpdate("[Ask once] Speak ONLY this exact short confirmation question once in your own voice, then stay completely silent: \"$readoutQuestion\" Say nothing about tapping the screen.")
+                            client.sendTextUpdate("[Ask once] Speak ONLY this exact short confirmation question ONCE in your own voice, then stay completely silent and wait for the user's answer (Allow/Send/Yes/Haan/Bhej do or No/Cancel). Do NOT repeat the question and say nothing about tapping the screen: \"$readoutQuestion\"")
                         }
                         callContactPromptSentForCurrentCard = false
                     } else {
                         val clean = notice.removePrefix("TAP_ONLY|")
-                        client.sendTextUpdate("[Confirmation needed] $clean. This action requires a screen tap. Please tell the user briefly to tap Allow or Deny on the screen.")
+                        val tapUpdate = "[Confirmation needed] $clean. This action requires a screen tap. Tell the user ONCE briefly to tap Allow or Deny on the dialog now on screen."
+                        if (shouldSendLiveUpdate(tapUpdate)) {
+                            client.sendTextUpdate(tapUpdate)
+                        }
                     }
                 }
             }
@@ -325,7 +332,7 @@ object VoiceSessionManager {
                 onSubmitText = { text ->
                     touchActivity()
                     val matchedRoutine = com.sarthi.app.extras.FileRoutinesStore.create(appCtx).findByTrigger(text)
-                    if (matchedRoutine != null && tryMarkRoutineTriggered(matchedRoutine.triggerPhrase)) {
+                    if (matchedRoutine != null && tryMarkRoutineTriggered(com.sarthi.app.extras.FileRoutinesStore.normalizeCommand(matchedRoutine.triggerPhrase))) {
                         Log.i(TAG, "Bubble typed trigger matched routine: ${matchedRoutine.name}")
                         _uiState.update { it.copy(lastUserTranscript = "Routine: ${matchedRoutine.name}", isThinking = false) }
                         startAsyncTask(matchedRoutine.goal, client)
@@ -579,6 +586,12 @@ object VoiceSessionManager {
                     Log.i(TAG, "TIMING voice: eos_to_first_audio=$fromEos first_transcript_to_first_audio=$fromFt")
                 }
                 val wasSpeaking = _uiState.value.isSpeaking
+                // If user already spoke an approval answer and Gemini starts replying immediately
+                // (e.g. "Okay sending!"), flush the buffered answer using the speaker state captured
+                // WHEN the user spoke — otherwise Gemini's own reply trips SPEAKER_PLAYING!
+                if (!wasSpeaking && approvalTranscriptBuffer.isNotEmpty() && SarthiAccessibilityService.hasActiveVoiceApproval()) {
+                    flushApprovalTranscriptBufferNow(useCapturedSpeakerState = true)
+                }
                 _uiState.update { it.copy(isSpeaking = true, isThinking = false) }
                 if (!wasSpeaking) syncBottomBar()
                 engine.playPcm24kBase64(event.base64Data)
@@ -589,7 +602,7 @@ object VoiceSessionManager {
                 _uiState.update { it.copy(isSpeaking = false, isThinking = false, audioLevel = 0f) }
                 resetTurnTiming()
                 syncBottomBar()
-                approvalTranscriptBuffer.clear()
+                flushApprovalTranscriptBufferNow(useCapturedSpeakerState = true)
                 flushTranscriptBuffers()
             }
 
@@ -597,10 +610,17 @@ object VoiceSessionManager {
                 _uiState.update { it.copy(isSpeaking = false, isThinking = false, audioLevel = 0f) }
                 resetTurnTiming()
                 syncBottomBar()
-                approvalTranscriptBuffer.clear()
                 // Phase 17: When Gemini Live finishes speaking the exact call/message question,
-                // open the strict 20-second live-mic "allow" window!
-                SarthiAccessibilityService.markVoiceApprovalReadoutFinished()
+                // open the strict 20-second live-mic "allow" window and discard any readout echo.
+                val justOpenedWindow = SarthiAccessibilityService.markVoiceApprovalReadoutFinished()
+                if (justOpenedWindow) {
+                    approvalTranscriptFlushJob?.cancel()
+                    approvalTranscriptBuffer.clear()
+                    approvalTranscriptWasSpeakerActive = false
+                } else if (approvalTranscriptBuffer.isNotEmpty() && SarthiAccessibilityService.hasActiveVoiceApproval()) {
+                    // Do NOT silently drop a user's "send"/"bhej do" if TurnComplete arrives mid-debounce!
+                    flushApprovalTranscriptBufferNow(useCapturedSpeakerState = true)
+                }
                 flushTranscriptBuffers()
             }
 
@@ -626,37 +646,43 @@ object VoiceSessionManager {
                     )
                 }
                 // Phase 17: Route ONLY live mic InputTranscript (never OutputTranscript/screen/notifications)
-                // to the active voice-approval controller, and only AFTER readout + echo tail finish.
-                if (SarthiAccessibilityService.isVoiceApprovalReadoutActive()) {
+                // to the active voice-approval controller, and only AFTER readout finishes.
+                if (SarthiAccessibilityService.isVoiceApprovalReadoutStillPlaying()) {
                     approvalTranscriptFlushJob?.cancel()
                     approvalTranscriptBuffer.clear()
+                    approvalTranscriptWasSpeakerActive = false
                 } else if (SarthiAccessibilityService.hasActiveVoiceApproval()) {
+                    if (approvalTranscriptBuffer.isEmpty()) {
+                        approvalTranscriptWasSpeakerActive = _uiState.value.isSpeaking
+                    }
                     approvalTranscriptBuffer.append(event.text)
                     val candidate = approvalTranscriptBuffer.toString().trim()
                     if (candidate.isNotEmpty()) {
                         if (com.sarthi.app.safety.VoiceApprovalController.isLikelyDeny(candidate)) {
                             approvalTranscriptFlushJob?.cancel()
+                            val capturedSpeaker = approvalTranscriptWasSpeakerActive
                             approvalTranscriptBuffer.clear()
+                            approvalTranscriptWasSpeakerActive = false
                             Log.i(TAG, "Immediate voice-approval deny forwarded (len=${candidate.length})")
                             SarthiAccessibilityService.submitVoiceApprovalTranscript(
                                 transcript = candidate,
-                                isSpeakerPlaying = _uiState.value.isSpeaking,
+                                isSpeakerPlaying = capturedSpeaker,
                             )
                         } else {
-                            // Debounce streaming transcript chunks so "bhej" + "do" joins cleanly,
-                            // and any unclear speech after 450ms cancels immediately.
+                            // Wait past the echo guard tail if the user answered immediately after readout;
+                            // otherwise use a crisp 220ms debounce for complete allow phrases so we beat
+                            // Gemini's reply audio while still catching "send no" / multi-word utterances.
+                            val inEchoTail = SarthiAccessibilityService.isVoiceApprovalReadoutActive()
+                            val waitMs = when {
+                                inEchoTail -> com.sarthi.app.safety.VoiceApprovalController.ECHO_GUARD_TAIL_MS + 80L
+                                com.sarthi.app.safety.VoiceApprovalController.classifySpokenDecision(candidate) ==
+                                    com.sarthi.app.safety.SpokenDecision.ALLOW -> 220L
+                                else -> 380L
+                            }
                             approvalTranscriptFlushJob?.cancel()
                             approvalTranscriptFlushJob = scope.launch {
-                                delay(450L)
-                                val finalCandidate = approvalTranscriptBuffer.toString().trim()
-                                approvalTranscriptBuffer.clear()
-                                if (finalCandidate.isNotEmpty() && SarthiAccessibilityService.hasActiveVoiceApproval()) {
-                                    Log.i(TAG, "Forwarding live mic transcript to voice approval (len=${finalCandidate.length})")
-                                    SarthiAccessibilityService.submitVoiceApprovalTranscript(
-                                        transcript = finalCandidate,
-                                        isSpeakerPlaying = _uiState.value.isSpeaking,
-                                    )
-                                }
+                                delay(waitMs)
+                                flushApprovalTranscriptBufferNow(useCapturedSpeakerState = true)
                             }
                         }
                     }
@@ -976,7 +1002,141 @@ object VoiceSessionManager {
                                 put("status", "ok")
                                 put("count", matches.size)
                                 put("files", lines)
-                                put("message", "Shown inside the bubble Files mode. Mention the top match(es) briefly. If the user asked for details/summary of a specific file, call read_file_summary now.")
+                                put("message", "Shown inside the bubble Files mode. Mention the top match(es) briefly. If the user asked to OPEN the file, call open_file now. If they asked to SEND/SHARE it on WhatsApp, call send_file_whatsapp now. Only if they asked for details or a summary, call read_file_summary.")
+                            }
+                        }
+                    }
+                }
+
+                "open_file" -> {
+                    val ctx = appContext
+                    val fileId = call.args["file_id"]?.jsonPrimitive?.contentOrNull
+                    val fileName = call.args["file_name"]?.jsonPrimitive?.contentOrNull
+                    if (ctx == null) {
+                        buildJsonObject { put("status", "error"); put("message", "App context unavailable.") }
+                    } else if (!PhoneFileHelper.hasAnyFileAccess(ctx)) {
+                        buildJsonObject {
+                            put("status", "permission_needed")
+                            put("message", "Open NexTera > Files to grant All files access or pick a folder first.")
+                        }
+                    } else {
+                        val entry = PhoneFileHelper.findCachedByIdOrName(fileId, fileName)
+                            ?: PhoneFileHelper.findFiles(ctx, fileName.orEmpty(), null, null, limit = 1).firstOrNull()
+                        if (entry == null) {
+                            buildJsonObject {
+                                put("status", "not_found")
+                                put("message", "File \"$fileName\" not found.")
+                            }
+                        } else {
+                            val (ok, msg) = PhoneFileHelper.openFile(ctx, entry)
+                            buildJsonObject {
+                                put("status", if (ok) "opened" else "error")
+                                put("file_name", entry.displayName)
+                                put("message", msg)
+                            }
+                        }
+                    }
+                }
+
+                "send_file_whatsapp" -> {
+                    val ctx = appContext
+                    val fileId = call.args["file_id"]?.jsonPrimitive?.contentOrNull
+                    val fileName = call.args["file_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val recipient = call.args["recipient"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val caption = call.args["caption"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    if (ctx == null) {
+                        buildJsonObject { put("status", "error"); put("message", "App context unavailable.") }
+                    } else if (!PhoneFileHelper.hasAnyFileAccess(ctx)) {
+                        buildJsonObject {
+                            put("status", "permission_needed")
+                            put("message", "Open NexTera > Files to grant All files access or pick a folder first.")
+                        }
+                    } else if (recipient.isEmpty() || fileName.isEmpty()) {
+                        buildJsonObject {
+                            put("status", "error")
+                            put("message", "Both file_name and recipient are required.")
+                        }
+                    } else {
+                        val directEntry = PhoneFileHelper.findCachedByIdOrName(fileId, fileName)
+                        val candidates = if (directEntry != null) listOf(directEntry) else PhoneFileHelper.findFiles(ctx, fileName, null, null, limit = 5)
+                        val exactMatch = candidates.firstOrNull { it.displayName.equals(fileName, ignoreCase = true) }
+                        when {
+                            candidates.isEmpty() -> buildJsonObject {
+                                put("status", "not_found")
+                                put("message", "No file matching \"$fileName\" was found.")
+                            }
+                            candidates.size > 1 && exactMatch == null -> buildJsonObject {
+                                put("status", "multiple_files")
+                                put("options", candidates.joinToString(", ") { "${it.displayName} (${it.formattedSize()})" })
+                                put("message", "Multiple files match \"$fileName\". Ask the user which exact file to send.")
+                            }
+                            else -> {
+                                val entry = exactMatch ?: candidates.first()
+                                val alias = com.sarthi.app.refine.ChatAliasStore.create(ctx).findBySpokenName(recipient, "com.whatsapp")
+                                val lookupTarget = alias?.chatDisplayName ?: recipient
+                                when (val lookup = SarthiAccessibilityService.resolveContactForLive(lookupTarget)) {
+                                    is com.sarthi.app.access.ContactLookupResult.Found -> {
+                                        val contact = lookup.contact
+                                        val displayRecipient = contact.name?.takeIf { it.isNotBlank() } ?: contact.number
+                                        val captionNote = caption?.let { " — caption: \"$it\"" }.orEmpty()
+                                        val summaryText = "File: ${entry.displayName} (${entry.formattedSize()})$captionNote"
+                                        val fp = com.sarthi.app.safety.ApprovalFingerprint.compute(
+                                            kind = ApprovalKind.MESSAGE,
+                                            packageName = "com.whatsapp",
+                                            recipient = displayRecipient,
+                                            appOrNumber = "WhatsApp",
+                                            messageText = summaryText,
+                                            actionSummary = "Share file on WhatsApp",
+                                        )
+                                        val confirm = SafetyDecision.Confirm(
+                                            reason = "Confirm sharing this local file on WhatsApp.",
+                                            appLabel = "WhatsApp",
+                                            actionSummary = "Share file on WhatsApp",
+                                            approvalKind = ApprovalKind.MESSAGE,
+                                            voiceApprovalEligible = true,
+                                            recipient = displayRecipient,
+                                            appOrNumber = "WhatsApp",
+                                            messageText = summaryText,
+                                            fingerprint = fp,
+                                        )
+                                        callContactPromptSentForCurrentCard = true
+                                        scope.launch {
+                                            val approved = SarthiAccessibilityService.requestMessageApproval(confirm)
+                                            if (!approved) {
+                                                client.sendTextUpdate("[File share cancelled] User did not approve sending ${entry.displayName} to $displayRecipient.")
+                                                return@launch
+                                            }
+                                            val (ok, msg) = PhoneFileHelper.shareFileToWhatsApp(
+                                                context = ctx,
+                                                entry = entry,
+                                                recipientName = displayRecipient,
+                                                recipientDigits = contact.number,
+                                                caption = caption,
+                                            )
+                                            client.sendTextUpdate(if (ok) "[File share ready] $msg" else "[File share error] $msg")
+                                        }
+                                        buildJsonObject {
+                                            put("status", "awaiting_user_approval")
+                                            put("file_name", entry.displayName)
+                                            put("file_size", entry.formattedSize())
+                                            put("recipient", displayRecipient)
+                                            put("message", "Ask ONLY this short question once, then stay silent: \"Send ${entry.displayName} to $displayRecipient on WhatsApp?\" Never say Allow/Send/Yes yourself.")
+                                        }
+                                    }
+                                    is com.sarthi.app.access.ContactLookupResult.Ambiguous -> buildJsonObject {
+                                        put("status", "multiple_contacts")
+                                        put("options", lookup.candidates.joinToString(", ") { "${it.name ?: "Unknown"} (${it.number})" })
+                                        put("message", "Multiple contacts match \"$recipient\". Ask which one to send \"${entry.displayName}\" to.")
+                                    }
+                                    is com.sarthi.app.access.ContactLookupResult.NotFound -> buildJsonObject {
+                                        put("status", "not_found")
+                                        put("message", "No saved contact matched \"$recipient\". Ask the user for the exact contact name or phone number.")
+                                    }
+                                    is com.sarthi.app.access.ContactLookupResult.PermissionMissing -> buildJsonObject {
+                                        put("status", "permission_needed")
+                                        put("message", lookup.message)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1217,6 +1377,17 @@ object VoiceSessionManager {
 
                 "recents" -> toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.Recents))
                 "notifications_shade" -> toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.Notifications))
+                "open_notification" -> {
+                    val ctx = appContext
+                    val query = call.args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (ctx == null) {
+                        buildJsonObject { put("status", "error"); put("message", "App context unavailable.") }
+                    } else {
+                        toActionResponse(
+                            com.sarthi.app.notifications.NexTeraNotificationListenerService.openNotification(ctx, query),
+                        )
+                    }
+                }
                 "back" -> toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.Back))
                 "home" -> toActionResponse(SarthiAccessibilityService.executeAction(AgentAction.Home))
                 else -> buildJsonObject {
@@ -1332,6 +1503,7 @@ object VoiceSessionManager {
 
         val killSwitch = SarthiAccessibilityService.getKillSwitchController() ?: fallbackKillSwitch
         var lastNotifiedMessage: String? = null
+        var terminalUpdateSent = false
         // Use fast "low" thinking for Voice UI action steps AND Voice subtask planning so tasks never stall on startup.
         val stepClient = GeminiRestClient(thinkingLevelOverride = "low")
         val plannerClient = GeminiRestClient(thinkingLevelOverride = "low")
@@ -1368,18 +1540,25 @@ object VoiceSessionManager {
                     _latestResultCard.value = card
                 }
                 val latest = state.logs.lastOrNull()?.message
-                val update = when {
-                    state.status == TaskStatus.DONE -> "[Task done] ${state.summary ?: "Done."}"
-                    state.status == TaskStatus.PAUSED -> "[Task paused] ${state.pauseReason ?: "Paused."}"
-                    state.status == TaskStatus.STOPPED -> "[Task stopped] ${state.summary ?: "Stopped."}"
-                    state.status == TaskStatus.ERROR -> "[Task error] ${state.summary ?: "Failed."}"
-                    latest != null && latest.startsWith("BLOCKED:") -> "[Blocked] $latest"
-                    latest != null && latest.startsWith("DENIED:") -> "[Denied] $latest"
-                    else -> null // Do NOT narrate intermediate steps.
-                }
-                if (update != null && update != lastNotifiedMessage) {
-                    lastNotifiedMessage = update
-                    client.sendTextUpdate(update)
+                val isTerminal = state.status == TaskStatus.DONE ||
+                    state.status == TaskStatus.PAUSED ||
+                    state.status == TaskStatus.STOPPED ||
+                    state.status == TaskStatus.ERROR
+                if (!terminalUpdateSent) {
+                    val update = when {
+                        state.status == TaskStatus.DONE -> "[Task done] ${state.summary ?: "Done."} Report briefly once."
+                        state.status == TaskStatus.PAUSED -> "[Task paused] ${state.pauseReason ?: "Paused."}"
+                        state.status == TaskStatus.STOPPED -> "[Task stopped] ${state.summary ?: "Stopped."}"
+                        state.status == TaskStatus.ERROR -> "[Task error] ${state.summary ?: "Failed."}"
+                        latest != null && latest.startsWith("BLOCKED:") -> "[Blocked] $latest"
+                        latest != null && latest.startsWith("DENIED:") -> "[Denied] $latest"
+                        else -> null // Do NOT narrate intermediate steps.
+                    }
+                    if (update != null && update != lastNotifiedMessage && shouldSendLiveUpdate(update)) {
+                        lastNotifiedMessage = update
+                        if (isTerminal) terminalUpdateSent = true
+                        client.sendTextUpdate(update)
+                    }
                 }
             },
         )
@@ -1395,7 +1574,18 @@ object VoiceSessionManager {
 
         put("status", "started")
         put("goal", goal)
-        put("message", "Task started asynchronously. You will receive progress updates.")
+        put("message", "Task started in background. Acknowledge briefly ONCE (2-3 words max), then stay completely silent until the final update.")
+    }
+
+    private fun shouldSendLiveUpdate(text: String): Boolean {
+        val norm = text.trim().lowercase().replace(Regex("""\s+"""), " ")
+        val now = System.currentTimeMillis()
+        if (norm == lastLiveUpdateKey && (now - lastLiveUpdateAtMs) < 3_500L) {
+            return false
+        }
+        lastLiveUpdateKey = norm
+        lastLiveUpdateAtMs = now
+        return true
     }
 
     private fun toActionResponse(result: ActionResult) = buildJsonObject {
@@ -1437,6 +1627,21 @@ object VoiceSessionManager {
         return true
     }
 
+    private fun flushApprovalTranscriptBufferNow(useCapturedSpeakerState: Boolean) {
+        approvalTranscriptFlushJob?.cancel()
+        val finalCandidate = approvalTranscriptBuffer.toString().trim()
+        val speakerState = if (useCapturedSpeakerState) approvalTranscriptWasSpeakerActive else _uiState.value.isSpeaking
+        approvalTranscriptBuffer.clear()
+        approvalTranscriptWasSpeakerActive = false
+        if (finalCandidate.isNotEmpty() && SarthiAccessibilityService.hasActiveVoiceApproval()) {
+            Log.i(TAG, "Forwarding live mic transcript to voice approval (len=${finalCandidate.length}, speaker=$speakerState)")
+            SarthiAccessibilityService.submitVoiceApprovalTranscript(
+                transcript = finalCandidate,
+                isSpeakerPlaying = speakerState,
+            )
+        }
+    }
+
     private fun flushTranscriptBuffers() {
         val userText = userTranscriptBuffer.toString().trim()
         val modelText = modelTranscriptBuffer.toString().trim()
@@ -1448,7 +1653,7 @@ object VoiceSessionManager {
         val client = liveClient
         if (ctx != null && client != null && userText.isNotEmpty() && !SarthiAccessibilityService.hasActiveVoiceApproval()) {
             val matched = com.sarthi.app.extras.FileRoutinesStore.create(ctx).findByTrigger(userText)
-            if (matched != null && tryMarkRoutineTriggered(matched.triggerPhrase)) {
+            if (matched != null && tryMarkRoutineTriggered(com.sarthi.app.extras.FileRoutinesStore.normalizeCommand(matched.triggerPhrase))) {
                 Log.i(TAG, "Final voice speech matched routine: ${matched.name}")
                 startAsyncTask(matched.goal, client)
                 client.sendTextUpdate("[Routine triggered] Running saved routine \"${matched.name}\". Risky steps still require approval.")

@@ -1184,8 +1184,19 @@ class ChatViewModel(
      * with live progress updates persisted as a message in the conversation.
      */
     fun runTaskFromChat(paidConfirmed: Boolean = false) {
-        val goal = _uiState.value.inputText.trim()
-        if (goal.isEmpty() || _uiState.value.isTaskRunning) return
+        val rawGoal = _uiState.value.inputText.trim()
+        if (rawGoal.isEmpty() || _uiState.value.isTaskRunning) return
+
+        val matchedRoutine = routinesStore?.findByTrigger(rawGoal)
+        val goal = matchedRoutine?.goal ?: rawGoal
+        if (matchedRoutine != null) {
+            _uiState.update {
+                it.copy(
+                    inputText = goal,
+                    statusNotice = "Running routine \"${matchedRoutine.name}\" (risky steps still require approval).",
+                )
+            }
+        }
 
         if (appContext != null && com.sarthi.app.fastactions.FastActionParser.parse(goal) != null) {
             _uiState.update { it.copy(inputText = "", isTaskRunning = true, statusNotice = "Running fast action…") }

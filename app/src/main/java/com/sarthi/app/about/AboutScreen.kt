@@ -5,6 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sarthi.app.ui.NexTeraColors
 import com.sarthi.app.ui.NexTeraLogo
@@ -37,6 +41,7 @@ import com.sarthi.app.ui.NexTeraLogo
  * and runtime signing certificate SHA-256 fingerprint (`CertFingerprintHelper`).
  * Does NOT claim the APK is tamper-proof and does NOT inject developer info into AI prompts.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AboutScreen(
     onOpenUrl: (String) -> Unit,
@@ -195,6 +200,8 @@ fun AboutScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                     color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = project.description,
@@ -206,30 +213,29 @@ fun AboutScreen(
                     }
                 }
 
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val linkPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                     OutlinedButton(
                         onClick = { onOpenUrl(AppInfoConstants.DEVELOPER_GITHUB_URL) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) { Text("GitHub") }
+                        contentPadding = linkPadding,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("GitHub", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                     OutlinedButton(
                         onClick = { onOpenUrl(AppInfoConstants.DEVELOPER_LINKEDIN_URL) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) { Text("LinkedIn") }
+                        contentPadding = linkPadding,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("LinkedIn", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                     OutlinedButton(
                         onClick = { onOpenUrl(AppInfoConstants.DEVELOPER_LEETCODE_URL) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) { Text("LeetCode") }
+                        contentPadding = linkPadding,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("LeetCode", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                 }
             }
         }

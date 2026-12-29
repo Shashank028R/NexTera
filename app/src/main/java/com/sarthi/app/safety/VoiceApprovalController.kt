@@ -225,6 +225,12 @@ class VoiceApprovalController(
         ch.readoutFinishedAtMs in 1..now && (now - ch.readoutFinishedAtMs) < echoGuardTailMs
     }
 
+    /** True ONLY while the confirmation readout itself is still speaking (NOT during post-readout echo tail). */
+    fun isReadoutStillPlaying(): Boolean = synchronized(lock) {
+        val ch = active ?: return@synchronized false
+        ch.confirm.voiceApprovalEligible && !ch.consumed && ch.phase == ApprovalPhase.READING_OUT
+    }
+
     fun submitTapDecision(challengeId: String, approved: Boolean): ApprovalToken? = synchronized(lock) {
         val ch = active ?: return@synchronized null
         if (ch.challengeId != challengeId || ch.consumed) return@synchronized null
@@ -434,14 +440,14 @@ class VoiceApprovalController(
         )
 
         private val ALLOWED_AFFIRMATION_WORDS = setOf(
-            "allow", "send", "yes", "ok", "okay", "haan", "ha", "bhej", "do", "please", "it",
-            "kar", "karo", "now", "call",
-            "अलाउ", "अनुमति", "हाँ", "हां", "भेज", "दो", "करो", "दें",
+            "allow", "send", "yes", "ok", "okay", "haan", "han", "ha", "ji", "bhej", "bhejdo", "bhejo",
+            "do", "please", "it", "the", "message", "kar", "karo", "now", "call",
+            "अलाउ", "अनुमति", "हाँ", "हां", "भेज", "भेजदो", "भेजो", "दो", "करो", "दें", "जी",
         )
 
         private val ALLOW_TRIGGERS = setOf(
-            "allow", "send", "yes", "haan", "ha", "bhej",
-            "अलाउ", "अनुमति", "हाँ", "हां", "भेज",
+            "allow", "send", "yes", "haan", "han", "ha", "bhej", "bhejdo", "bhejo",
+            "अलाउ", "अनुमति", "हाँ", "हां", "भेज", "भेजदो", "भेजो",
         )
 
         fun isLikelyDeny(raw: String): Boolean {
@@ -455,8 +461,8 @@ class VoiceApprovalController(
         /**
          * Strict parser:
          * - Any negation word anywhere -> DENY.
-         * - Only short (<= 3 words) clean phrases containing "allow", "send", "yes", "haan",
-         *   or "bhej do" (or Hindi equivalents) with zero uncertainty words -> ALLOW.
+         * - Only short (<= 4 words) clean phrases containing "allow", "send", "yes", "haan",
+         *   "bhej do" / "bhejdo" / "bhejo" (or Hindi equivalents) with zero uncertainty words -> ALLOW.
          * - Everything else -> UNCLEAR (cancels immediately, never approves).
          */
         fun classifySpokenDecision(raw: String): SpokenDecision {
@@ -470,7 +476,7 @@ class VoiceApprovalController(
             if (words.any { it in DENY_WORDS }) {
                 return SpokenDecision.DENY
             }
-            if (words.size > 3) {
+            if (words.size > 4) {
                 return SpokenDecision.UNCLEAR
             }
             if (words.any { it in UNCERTAINTY_WORDS }) {

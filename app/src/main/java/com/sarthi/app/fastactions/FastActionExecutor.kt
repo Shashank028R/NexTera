@@ -348,56 +348,141 @@ object FastActionExecutor {
         }
     }
 
-    private fun executeConnectivity(
+    internal data class ConnectivityToggle(
+        val nodeId: Int,
+        val currentChecked: Boolean?,
+    )
+
+    internal fun findConnectivityToggle(screenJson: String, kind: ConnectivityKind): ConnectivityToggle? = runCatching {
+        val nodes = json.parseToJsonElement(screenJson).jsonObject["nodes"]?.jsonArray ?: return null
+        val keyword = if (kind == ConnectivityKind.WIFI) listOf("wi-fi", "wifi") else listOf("bluetooth")
+
+        data class Row(val id: Int, val cls: String, val text: String, val desc: String, val checked: Boolean?, val clickable: Boolean)
+        val rows = nodes.mapNotNull { el ->
+            val obj = el.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+            val checkedRaw = obj["checked"]?.jsonPrimitive?.contentOrNull
+            val checked = when (checkedRaw) {
+                "true" -> true
+                "false" -> false
+                else -> null
+            }
+            Row(
+                id = id,
+                cls = obj["class"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase(Locale.ROOT),
+                text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty().trim().lowercase(Locale.ROOT),
+                desc = obj["desc"]?.jsonPrimitive?.contentOrNull.orEmpty().trim().lowercase(Locale.ROOT),
+                checked = checked,
+                clickable = obj["clickable"]?.jsonPrimitive?.contentOrNull == "true",
+            )
+        }
+
+        fun isSwitchClass(cls: String) =
+            cls.contains("switch") || cls.contains("toggle") || cls.contains("checkbox")
+
+        // 1. Direct switch/toggle whose own label or immediately preceding label mentions Wi-Fi / Bluetooth.
+        for (i in rows.indices) {
+            val r = rows[i]
+            if (!isSwitchClass(r.cls)) continue
+            val selfLabel = "${r.text} ${r.desc}"
+            val prevLabel = if (i > 0) "${rows[i - 1].text} ${rows[i - 1].desc}" else ""
+            if (keyword.any { selfLabel.contains(it) || prevLabel.contains(it) }) {
+                val inferredChecked = r.checked ?: when {
+                    selfLabel == "on" || r.text == "on" -> true
+                    selfLabel == "off" || r.text == "off" -> false
+                    else -> null
+                }
+                return@runCatching ConnectivityToggle(r.id, inferredChecked)
+            }
+        }
+
+        // 2. Fallback: the single top switch on the dedicated Wi-Fi panel / Bluetooth settings page.
+        val switches = rows.filter { isSwitchClass(it.cls) }
+        if (switches.size == 1) {
+            val only = switches.first()
+            val inferredChecked = only.checked ?: when {
+                only.text == "on" -> true
+                only.text == "off" -> false
+                else -> null
+            }
+            return@runCatching ConnectivityToggle(only.id, inferredChecked)
+        }
+
+        // 3. Fallback: clickable Wi-Fi/Bluetooth header row (e.g., OEM settings row wrapping the switch).
+        val headerRow = rows.firstOrNull { r ->
+            r.clickable && keyword.any { r.text == it || r.desc == it || r.text.startsWith("$it ") }
+        }
+        headerRow?.let { ConnectivityToggle(it.id, it.checked) }
+    }.getOrNull()
+
+    private suspend fun executeConnectivity(
         context: Context,
         cmd: FastActionCommand.Connectivity,
         startMs: Long,
     ): FastActionOutcome {
-        return when (cmd.kind) {
-            ConnectivityKind.WIFI -> {
-                val panelIntent = Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                val opened = runCatching { context.startActivity(panelIntent); true }.getOrDefault(false)
-                if (opened) {
-                    FastActionOutcome.Executed(
-                        layer = FastActionLayer.DIRECT_API,
-                        message = "Opened the Android Wi-Fi panel so you can toggle Wi-Fi (Android restricts direct silent toggling).",
-                        deliveryVerified = false,
-                        elapsedMs = System.currentTimeMillis() - startMs,
-                    )
-                } else {
-                    FastActionOutcome.FallbackToAgent("Wi-Fi panel unavailable; falling back to Settings.")
-                }
+        val label = if (cmd.kind == ConnectivityKind.WIFI) "Wi-Fi" else "Bluetooth"
+        val intent = if (cmd.kind == ConnectivityKind.WIFI) {
+            Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } else {
+            Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val opened = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+        if (!opened) {
+            return FastActionOutcome.FallbackToAgent("$label panel unavailable; falling back to Settings.")
+        }
+
+        val desired = cmd.enabled
+        if (desired == null) {
+            return FastActionOutcome.Executed(
+                layer = FastActionLayer.DIRECT_API,
+                message = "Opened $label settings.",
+                deliveryVerified = true,
+                elapsedMs = System.currentTimeMillis() - startMs,
+            )
+        }
+
+        // Wait for the panel/settings switch to render, then toggle it directly through Accessibility + SafetyGate.
+        var toggle: ConnectivityToggle? = null
+        repeat(5) { attempt ->
+            delay(if (attempt == 0) 550L else 350L)
+            val snap = SarthiAccessibilityService.readCurrentScreenJson() ?: return@repeat
+            val found = findConnectivityToggle(snap, cmd.kind)
+            if (found != null) {
+                toggle = found
+                return@repeat
             }
-            ConnectivityKind.BLUETOOTH -> {
-                if (cmd.enabled == true) {
-                    val hasBtPerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-                    if (hasBtPerm) {
-                        val reqIntent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        val ok = runCatching { context.startActivity(reqIntent); true }.getOrDefault(false)
-                        if (ok) {
-                            return FastActionOutcome.Executed(
-                                layer = FastActionLayer.DIRECT_API,
-                                message = "Opened Bluetooth enable dialog for your confirmation.",
-                                deliveryVerified = false,
-                                elapsedMs = System.currentTimeMillis() - startMs,
-                            )
-                        }
-                    }
-                }
-                val settingsIntent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                val ok = runCatching { context.startActivity(settingsIntent); true }.getOrDefault(false)
-                if (ok) {
-                    FastActionOutcome.Executed(
-                        layer = FastActionLayer.DIRECT_API,
-                        message = "Opened Bluetooth settings (Android requires user confirmation to toggle Bluetooth).",
-                        deliveryVerified = false,
-                        elapsedMs = System.currentTimeMillis() - startMs,
-                    )
-                } else {
-                    FastActionOutcome.FallbackToAgent("Could not open Bluetooth dialog or settings.")
-                }
+        }
+
+        val foundToggle = toggle
+            ?: return FastActionOutcome.FallbackToAgent("Opened $label settings, could not locate the toggle switch yet.")
+
+        val desiredWord = if (desired) "ON" else "OFF"
+        if (foundToggle.currentChecked == desired) {
+            return FastActionOutcome.Executed(
+                layer = FastActionLayer.DIRECT_API,
+                message = "$label is already $desiredWord.",
+                deliveryVerified = true,
+                elapsedMs = System.currentTimeMillis() - startMs,
+            )
+        }
+
+        return when (val tapRes = SarthiAccessibilityService.executeAction(AgentAction.Tap(foundToggle.nodeId))) {
+            is ActionResult.Success -> {
+                delay(400L)
+                val verifySnap = SarthiAccessibilityService.readCurrentScreenJson().orEmpty()
+                val after = findConnectivityToggle(verifySnap, cmd.kind)
+                val verified = after?.currentChecked == desired
+                FastActionOutcome.Executed(
+                    layer = FastActionLayer.DIRECT_API,
+                    message = if (verified) "$label turned $desiredWord." else "Tapped $label switch to turn it $desiredWord — please double-check.",
+                    deliveryVerified = verified,
+                    elapsedMs = System.currentTimeMillis() - startMs,
+                )
             }
+            is ActionResult.Blocked -> FastActionOutcome.Blocked(FastActionLayer.DIRECT_API, tapRes.reason, System.currentTimeMillis() - startMs)
+            is ActionResult.Denied -> FastActionOutcome.Denied(FastActionLayer.DIRECT_API, tapRes.reason, System.currentTimeMillis() - startMs)
+            is ActionResult.Cancelled -> FastActionOutcome.Denied(FastActionLayer.DIRECT_API, tapRes.reason, System.currentTimeMillis() - startMs)
+            is ActionResult.Error -> FastActionOutcome.FallbackToAgent(tapRes.message)
         }
     }
 
@@ -624,13 +709,14 @@ object FastActionExecutor {
                 )
             }
             is ContactLookupResult.NotFound -> {
-                // Before giving up, check existing chats in WhatsApp inbox (fuzzy spelling/username/nickname).
-                // Never messages a new person unless explicitly asked.
+                // Before giving up, check existing chats in WhatsApp inbox (covers WhatsApp GROUPS,
+                // fuzzy spelling, nicknames). Never taps avatar ImageViews and never messages a new person.
                 val inboxOutcome = searchExistingInboxChat(
                     context = context,
                     appPkg = waPkg,
                     appLabel = "WhatsApp",
-                    spokenTarget = cmd.target,
+                    spokenTarget = lookupTarget,
+                    messageText = cmd.text,
                     allowNewPerson = com.sarthi.app.refine.RequestRefiner.explicitlyAllowsNewPerson(cmd.text),
                     startMs = startMs,
                 )
@@ -746,6 +832,7 @@ object FastActionExecutor {
         appPkg: String,
         appLabel: String,
         spokenTarget: String,
+        messageText: String? = null,
         allowNewPerson: Boolean,
         startMs: Long,
     ): FastActionOutcome {
@@ -757,33 +844,157 @@ object FastActionExecutor {
                 System.currentTimeMillis() - startMs,
             )
         runCatching { context.startActivity(launch) }
-        delay(900L)
-        val screenJson = SarthiAccessibilityService.readCurrentScreenJson()
+        var screenJson: String? = null
+        var candidates: List<com.sarthi.app.refine.ChatCandidate> = emptyList()
+        var match: com.sarthi.app.refine.ChatMatchResult = com.sarthi.app.refine.ChatMatchResult.NoMatch("Inbox not loaded.")
+        // Wait briefly for inbox screen to render before parsing visible chats.
+        repeat(3) { attempt ->
+            delay(if (attempt == 0) 800L else 450L)
+            val snap = SarthiAccessibilityService.readCurrentScreenJson() ?: return@repeat
+            screenJson = snap
+            candidates = com.sarthi.app.refine.ExistingChatMatcher.parseInboxCandidatesFromScreenJson(snap)
+            match = com.sarthi.app.refine.ExistingChatMatcher.matchCandidates(
+                query = spokenTarget,
+                candidates = candidates,
+                allowNewPerson = allowNewPerson,
+            )
+            if (match !is com.sarthi.app.refine.ChatMatchResult.NoMatch) return@repeat
+        }
+        val initialScreen = screenJson
             ?: return FastActionOutcome.NeedsClarification(
                 FastActionLayer.DEEP_LINK_ONE_TAP,
                 "Opened $appLabel inbox, but couldn't read existing chats. Enable Accessibility Service or pick the chat manually.",
                 System.currentTimeMillis() - startMs,
             )
-        val candidates = com.sarthi.app.refine.ExistingChatMatcher.parseInboxCandidatesFromScreenJson(screenJson)
-        return when (
-            val match = com.sarthi.app.refine.ExistingChatMatcher.matchCandidates(
-                query = spokenTarget,
-                candidates = candidates,
-                allowNewPerson = allowNewPerson,
-            )
-        ) {
-            is com.sarthi.app.refine.ChatMatchResult.SingleMatch -> {
-                if (match.candidate.nodeId > 0) {
-                    SarthiAccessibilityService.executeAction(AgentAction.Tap(match.candidate.nodeId))
+
+        // If the group/chat isn't visible on the top inbox screen, search inside WhatsApp's search bar.
+        if (match is com.sarthi.app.refine.ChatMatchResult.NoMatch) {
+            val searchNodeId = findInboxSearchNodeId(initialScreen)
+            if (searchNodeId != null) {
+                SarthiAccessibilityService.executeAction(AgentAction.Tap(searchNodeId))
+                delay(450L)
+                val searchScreen = SarthiAccessibilityService.readCurrentScreenJson().orEmpty()
+                val searchInputId = findSearchEditTextId(searchScreen) ?: searchNodeId
+                SarthiAccessibilityService.executeAction(AgentAction.TypeText(searchInputId, spokenTarget))
+                repeat(4) { attempt ->
+                    delay(if (attempt == 0) 550L else 400L)
+                    val updated = SarthiAccessibilityService.readCurrentScreenJson() ?: return@repeat
+                    screenJson = updated
+                    candidates = com.sarthi.app.refine.ExistingChatMatcher.parseInboxCandidatesFromScreenJson(updated)
+                    match = com.sarthi.app.refine.ExistingChatMatcher.matchCandidates(
+                        query = spokenTarget,
+                        candidates = candidates,
+                        allowNewPerson = allowNewPerson,
+                    )
+                    if (match !is com.sarthi.app.refine.ChatMatchResult.NoMatch) return@repeat
                 }
-                FastActionOutcome.NeedsClarification(
-                    FastActionLayer.DEEP_LINK_ONE_TAP,
-                    "Opened existing $appLabel chat \"${match.candidate.shortLabel()}\". Review the recipient and send when ready.",
-                    System.currentTimeMillis() - startMs,
-                )
+            }
+        }
+        Log.i(
+            TAG,
+            "Inbox match: pkg=$appPkg candidates=${candidates.size} existing=${candidates.count { it.isExistingChat }} result=${match.javaClass.simpleName}",
+        )
+
+        return when (val finalMatch = match) {
+            is com.sarthi.app.refine.ChatMatchResult.SingleMatch -> {
+                val targetName = finalMatch.candidate.shortLabel()
+                if (finalMatch.candidate.nodeId <= 0) {
+                    return FastActionOutcome.NeedsClarification(
+                        FastActionLayer.DEEP_LINK_ONE_TAP,
+                        "Matched existing $appLabel chat \"$targetName\", but couldn't tap it. Please open it manually.",
+                        System.currentTimeMillis() - startMs,
+                    )
+                }
+                val tapRes = SarthiAccessibilityService.executeAction(AgentAction.Tap(finalMatch.candidate.nodeId))
+                if (tapRes !is ActionResult.Success) {
+                    return FastActionOutcome.NeedsClarification(
+                        FastActionLayer.DEEP_LINK_ONE_TAP,
+                        "Found existing $appLabel chat \"$targetName\", but couldn't open it.",
+                        System.currentTimeMillis() - startMs,
+                    )
+                }
+
+                // Wait for the chat composer EditText to appear (and verify we didn't open a photo preview).
+                var chatScreen: String? = null
+                var composerId: Int? = null
+                var backedOutOfPhoto = false
+                repeat(6) {
+                    delay(400L)
+                    val cur = SarthiAccessibilityService.readCurrentScreenJson() ?: return@repeat
+                    val foundComposer = findChatComposerEditTextId(cur)
+                    if (foundComposer != null) {
+                        chatScreen = cur
+                        composerId = foundComposer
+                        return@repeat
+                    }
+                    if (!backedOutOfPhoto && looksLikeProfilePhotoOverlay(cur)) {
+                        backedOutOfPhoto = true
+                        SarthiAccessibilityService.executeAction(AgentAction.Back)
+                        delay(350L)
+                    }
+                }
+
+                val openedChat = chatScreen
+                val msg = messageText?.trim().orEmpty()
+                if (openedChat == null || composerId == null || msg.isEmpty()) {
+                    return FastActionOutcome.NeedsClarification(
+                        FastActionLayer.DEEP_LINK_ONE_TAP,
+                        "Opened existing $appLabel chat \"$targetName\". Review the recipient and send when ready.",
+                        System.currentTimeMillis() - startMs,
+                    )
+                }
+
+                // Safety check: confirm the opened chat header actually matches the target group/chat.
+                if (!openedChat.lowercase(Locale.ROOT).contains(finalMatch.candidate.displayName.trim().lowercase(Locale.ROOT).take(8))) {
+                    return FastActionOutcome.NeedsClarification(
+                        FastActionLayer.DEEP_LINK_ONE_TAP,
+                        "Opened a $appLabel screen, but couldn't verify it is \"$targetName\". Stopped before typing anything.",
+                        System.currentTimeMillis() - startMs,
+                    )
+                }
+
+                val typeRes = SarthiAccessibilityService.executeAction(AgentAction.TypeText(composerId!!, msg))
+                if (typeRes !is ActionResult.Success) {
+                    return FastActionOutcome.NeedsClarification(
+                        FastActionLayer.DEEP_LINK_ONE_TAP,
+                        "Opened \"$targetName\" on $appLabel, but couldn't type the message. Please send manually.",
+                        System.currentTimeMillis() - startMs,
+                    )
+                }
+
+                delay(350L)
+                val readyScreen = SarthiAccessibilityService.readCurrentScreenJson().orEmpty()
+                if (!FastActionLinks.verifyWhatsAppChatScreen(readyScreen, finalMatch.candidate.displayName, "", msg)) {
+                    return FastActionOutcome.NeedsClarification(
+                        FastActionLayer.DEEP_LINK_ONE_TAP,
+                        "Typed your message in \"$targetName\", but couldn't verify both group/chat name and text before sending. Please review and tap Send yourself.",
+                        System.currentTimeMillis() - startMs,
+                    )
+                }
+
+                val sendNodeId = findWhatsAppSendButtonId(readyScreen)
+                    ?: return FastActionOutcome.NeedsClarification(
+                        FastActionLayer.DEEP_LINK_ONE_TAP,
+                        "Typed verified message in \"$targetName\", but couldn't locate Send. Please tap Send yourself.",
+                        System.currentTimeMillis() - startMs,
+                    )
+
+                // Tap Send strictly through SafetyGate (inline bubble approval with recipient/group & text!).
+                when (val sendRes = SarthiAccessibilityService.executeAction(AgentAction.Tap(sendNodeId))) {
+                    is ActionResult.Success -> FastActionOutcome.Executed(
+                        layer = FastActionLayer.DEEP_LINK_ONE_TAP,
+                        message = "Verified $targetName and text, then tapped Send in $appLabel.",
+                        deliveryVerified = false,
+                        elapsedMs = System.currentTimeMillis() - startMs,
+                    )
+                    is ActionResult.Denied -> FastActionOutcome.Denied(FastActionLayer.DEEP_LINK_ONE_TAP, sendRes.reason, System.currentTimeMillis() - startMs)
+                    is ActionResult.Blocked -> FastActionOutcome.Blocked(FastActionLayer.DEEP_LINK_ONE_TAP, sendRes.reason, System.currentTimeMillis() - startMs)
+                    is ActionResult.Cancelled -> FastActionOutcome.Denied(FastActionLayer.DEEP_LINK_ONE_TAP, sendRes.reason, System.currentTimeMillis() - startMs)
+                    is ActionResult.Error -> FastActionOutcome.NeedsClarification(FastActionLayer.DEEP_LINK_ONE_TAP, sendRes.message, System.currentTimeMillis() - startMs)
+                }
             }
             is com.sarthi.app.refine.ChatMatchResult.MultipleMatches -> {
-                val opts = match.candidates.joinToString(", ") { it.shortLabel() }
+                val opts = finalMatch.candidates.joinToString(", ") { it.shortLabel() }
                 FastActionOutcome.NeedsClarification(
                     FastActionLayer.DEEP_LINK_ONE_TAP,
                     "Several existing $appLabel chats match \"$spokenTarget\": $opts. Which one should I use?",
@@ -793,12 +1004,51 @@ object FastActionExecutor {
             is com.sarthi.app.refine.ChatMatchResult.NoMatch -> {
                 FastActionOutcome.NeedsClarification(
                     FastActionLayer.DEEP_LINK_ONE_TAP,
-                    match.reason,
+                    finalMatch.reason,
                     System.currentTimeMillis() - startMs,
                 )
             }
         }
     }
+
+    private fun findInboxSearchNodeId(screenJson: String): Int? = runCatching {
+        val nodes = json.parseToJsonElement(screenJson).jsonObject["nodes"]?.jsonArray ?: return null
+        nodes.firstOrNull { el ->
+            val obj = el.jsonObject
+            val text = obj["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().lowercase(Locale.ROOT)
+            val desc = obj["desc"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().lowercase(Locale.ROOT)
+            val editable = obj["editable"]?.jsonPrimitive?.contentOrNull == "true"
+            val clickable = obj["clickable"]?.jsonPrimitive?.contentOrNull == "true"
+            (editable || clickable) && (text.contains("ask meta ai or search") || text == "search" || desc == "search")
+        }?.jsonObject?.get("id")?.jsonPrimitive?.intOrNull
+    }.getOrNull()
+
+    private fun findSearchEditTextId(screenJson: String): Int? = runCatching {
+        val nodes = json.parseToJsonElement(screenJson).jsonObject["nodes"]?.jsonArray ?: return null
+        nodes.firstOrNull { el ->
+            el.jsonObject["editable"]?.jsonPrimitive?.contentOrNull == "true"
+        }?.jsonObject?.get("id")?.jsonPrimitive?.intOrNull
+    }.getOrNull()
+
+    private fun findChatComposerEditTextId(screenJson: String): Int? = runCatching {
+        val nodes = json.parseToJsonElement(screenJson).jsonObject["nodes"]?.jsonArray ?: return null
+        nodes.firstOrNull { el ->
+            val obj = el.jsonObject
+            val editable = obj["editable"]?.jsonPrimitive?.contentOrNull == "true"
+            val hint = obj["hint"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT).orEmpty()
+            val text = obj["text"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT).orEmpty()
+            val combined = "$hint $text"
+            editable && !combined.contains("search") &&
+                (combined.contains("message") || combined.contains("type") || combined.isBlank())
+        }?.jsonObject?.get("id")?.jsonPrimitive?.intOrNull
+    }.getOrNull()
+
+    private fun looksLikeProfilePhotoOverlay(screenJson: String): Boolean = runCatching {
+        val lower = screenJson.lowercase(Locale.ROOT)
+        (lower.contains("\"desc\":\"info\"") || lower.contains("\"desc\":\"edit\"") || lower.contains("\"desc\":\"share\"")) &&
+            !lower.contains("\"editable\":true") &&
+            (lower.contains("profile photo") || lower.contains("group icon") || lower.contains("navigate up"))
+    }.getOrDefault(false)
 
     internal fun findWhatsAppSendButtonId(screenJson: String): Int? = runCatching {
         val nodes = json.parseToJsonElement(screenJson).jsonObject["nodes"]?.jsonArray ?: return null

@@ -153,7 +153,8 @@ object AutoModelRouter {
             "recents", "recent apps", "open recents", "show recents", "show recent apps" ->
                 LocalCommandMatch(AgentAction.Recents, "Open recent apps")
 
-            "notifications", "open notifications", "show notifications", "notification shade" ->
+            "notifications", "open notifications", "open the notifications", "show notifications",
+            "show notification", "pull down notifications", "notification shade", "notification panel" ->
                 LocalCommandMatch(AgentAction.Notifications, "Open notifications")
 
             "open settings", "settings", "go to settings" ->
