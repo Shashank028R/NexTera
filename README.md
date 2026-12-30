@@ -9,8 +9,11 @@
 <br /><br />
 
 <a href="https://github.com/Shashank028R/NexTera/raw/main/releases/NexTera-v0.1.0.apk">
-  <img src="https://img.shields.io/badge/DOWNLOAD%20APK-v0.1.0%20(Android%2014%2B%20%E2%80%A2%20~11%20MB)-10B981?style=for-the-badge&logo=android&logoColor=white" alt="Download NexTera v0.1.0 APK" />
+  <img src="https://img.shields.io/badge/DOWNLOAD%20APK-v0.1.0%20(Android%2014%2B%20%E2%80%A2%2010.9%20MB)-10B981?style=for-the-badge&logo=android&logoColor=white" alt="Download NexTera v0.1.0 APK" />
 </a>
+
+<br />
+<sub><a href="releases/NexTera-v0.1.0.apk">View <code>releases/NexTera-v0.1.0.apk</code> in repo</a> · <a href="https://github.com/Shashank028R/NexTera/raw/main/releases/NexTera-v0.1.0.apk">Direct phone download</a></sub>
 
 <br /><br />
 
@@ -29,6 +32,27 @@
 ![Version](https://img.shields.io/badge/Release-v0.1.0-0EA5E9?style=for-the-badge)
 
 </div>
+
+---
+
+## Download APK
+
+The latest signed release APK is stored directly inside this repository at [`releases/NexTera-v0.1.0.apk`](releases/NexTera-v0.1.0.apk).
+
+| Detail | Value |
+| --- | --- |
+| **File** | [`releases/NexTera-v0.1.0.apk`](releases/NexTera-v0.1.0.apk) |
+| **Version** | `v0.1.0` (`versionCode 1`) |
+| **Requirements** | Android 14+ (`API 34–36`) |
+| **Size** | `10.87 MiB` (`11,399,914` bytes, R8 minified) |
+| **SHA-256** | `9681DBE763FD77CB1648C48DAC731EF2FD4C31E763C7CC8F381869D7271CA575` |
+| **Direct Download** | [Download NexTera-v0.1.0.apk](https://github.com/Shashank028R/NexTera/raw/main/releases/NexTera-v0.1.0.apk) |
+
+**Install on your phone:**
+1. Tap **Download NexTera-v0.1.0.apk** above and open the downloaded file.
+2. If prompted, allow **Install unknown apps** for your browser or Files app.
+3. Open NexTera and add your own **Gemini API key** under **Settings → AI & keys**.
+4. For Accessibility control on sideloaded builds: **Settings → Apps → NexTera → ⋮ → Allow restricted settings**, then enable the Accessibility Service.
 
 ---
 
@@ -63,7 +87,7 @@
     <td width="50%" valign="top">
       <img src="https://img.shields.io/badge/DOCUMENTS-PDF%20STUDIO-EA580C?style=flat-square&logo=adobeacrobatreader&logoColor=white" /><br />
       <b>Create &amp; Edit PDFs (Multi-Page + Hindi)</b><br />
-      <b>Create PDF</b> from a prompt or pasted content (consent → sanitized HTML → local WebView PDF) with <code>Noto Sans Devanagari</code> Hindi fonts, HarfBuzz Unicode add/replace, bracket/paren-safe escaping, merge/split/rotate, forms, signatures &amp; true pixel-level redaction.
+      <b>Create PDF</b> from a prompt or pasted content (consent → sanitized HTML → software WebView A4 PDF with blank-page verification &amp; FileProvider Open/Share), <code>Noto Sans Devanagari</code> Hindi fonts, HarfBuzz Unicode add/replace, bracket/paren-safe escaping, merge/split/rotate, forms, signatures &amp; true pixel-level redaction.
     </td>
     <td width="50%" valign="top">
       <img src="https://img.shields.io/badge/CREATE-MEDIA%20%26%20VOICE-DB2777?style=flat-square&logo=cloudflare&logoColor=white" /><br />
@@ -156,7 +180,7 @@ app/src/main/java/com/sarthi/app/
 
 ### Build, Test & Install
 ```bash
-# Run JVM unit tests (219+ tests)
+# Run JVM unit tests (223 tests)
 ./gradlew testDebugUnitTest --no-daemon
 
 # Build debug APK
