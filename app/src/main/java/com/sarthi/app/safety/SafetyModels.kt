@@ -36,6 +36,13 @@ sealed class AgentAction {
     data class OpenSettings(val page: String) : AgentAction()
     data class WebSearch(val query: String) : AgentAction()
     data class CallContact(val target: String, val speakerphone: Boolean = false) : AgentAction()
+    data class FindFiles(val query: String, val fileType: String? = null) : AgentAction()
+    data class ShareFileToApp(
+        val fileName: String,
+        val appName: String,
+        val fileId: String? = null,
+        val text: String? = null,
+    ) : AgentAction()
     data class Wait(val ms: Long) : AgentAction()
     data class AskUser(val question: String) : AgentAction()
     data class Done(val summary: String) : AgentAction()
@@ -59,6 +66,8 @@ sealed class AgentAction {
         is OpenSettings -> "Open Settings ($page)"
         is WebSearch -> "Search web for \"$query\""
         is CallContact -> if (speakerphone) "Call \"$target\" on speaker" else "Call \"$target\""
+        is FindFiles -> "Search files for \"$query\""
+        is ShareFileToApp -> "Share \"$fileName\" to $appName"
         is Wait -> "Wait ${ms}ms"
         is AskUser -> "Ask user"
         is Done -> "Finish task"

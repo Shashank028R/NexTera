@@ -63,7 +63,7 @@ class SubtaskPlanner(
         val (resolvedPrimary, resolvedFallback) = com.sarthi.app.providers.AutoModelRouter.resolveGeminiRestModels(
             primaryModel = primaryModel,
             fallbackModel = fallbackModel,
-            preferFlashForTasks = true,
+            preferFlashForTasks = false,
         )
         val tools = buildPlanToolJson()
         val first = geminiClient.generateNextStep(
@@ -185,6 +185,14 @@ class SubtaskPlanner(
             You are a concise Android task planner.
             Break the user's goal into 1 to 6 short, concrete subtasks.
             Each subtask must have a clear, observable successCheck based on screen state.
+            For multi-app file + prompt tasks (e.g., find a file, attach it in another app, write a prompt, and send it):
+            1. Search files with find_files (metadata only); call ask_user ONLY if several match.
+            2. Share/attach via share_file_to_app (preferred direct path) or the app's UI picker (SafetyGate automatically asks approval ONCE).
+            3. Wait for upload/attachment chip to appear on screen.
+            4. Type the prompt (if not already prefilled) and verify both file and prompt are visible.
+            5. Tap Send (SafetyGate automatically asks final approval ONCE), then verify it was actually sent on screen.
+            Do NOT add extra ask_user confirmation steps before share_file_to_app or Send.
+            "Opened <app>" is NEVER completion.
             Always respond by calling submit_plan.
         """.trimIndent()
     }

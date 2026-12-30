@@ -122,6 +122,8 @@ fun SettingsScreen(
     onOpenSetupGuide: () -> Unit = {},
     onOpenPrivacy: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
+    autoStartVoiceOnOpen: Boolean = true,
+    onToggleAutoStartVoiceOnOpen: (Boolean) -> Unit = {},
     historyRecallEnabled: Boolean = true,
     onToggleHistoryRecall: (Boolean) -> Unit = {},
     onClearAllHistory: () -> Unit = {},
@@ -590,6 +592,44 @@ fun SettingsScreen(
 
         // 2. VOICE
         SectionHeaderText("Voice")
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = NexTeraColors.SurfaceCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        "Auto-start voice on open",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                    )
+                    Text(
+                        text = if (autoStartVoiceOnOpen) {
+                            "Live Voice activates automatically when you open NexTera (unlocked, key saved, mic allowed)."
+                        } else {
+                            "Manual mode: tap Start Voice on Home to activate Live Voice."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NexTeraColors.TextSecondary,
+                    )
+                }
+                androidx.compose.material3.Switch(
+                    checked = autoStartVoiceOnOpen,
+                    onCheckedChange = onToggleAutoStartVoiceOnOpen,
+                )
+            }
+        }
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = NexTeraColors.SurfaceCard,

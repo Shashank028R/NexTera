@@ -55,8 +55,10 @@ data class ActiveApprovalChallenge(
     val readoutText: String,
     val createdAtMs: Long,
     var phase: ApprovalPhase,
+    val readoutRequired: Boolean = false,
     var readoutFinishedAtMs: Long = 0L,
     var expiresAtMs: Long,
+    var unclearCount: Int = 0,
     var consumed: Boolean = false,
     var approvedByVoice: Boolean = false,
 )
@@ -66,6 +68,7 @@ data class VoiceTranscriptResult(
     val decision: SpokenDecision,
     val approved: Boolean,
     val rejectedReason: ApprovalRejectionReason = ApprovalRejectionReason.NONE,
+    val retryRequested: Boolean = false,
     val token: ApprovalToken? = null,
 )
 
@@ -103,10 +106,15 @@ object ApprovalFingerprint {
 
             ApprovalKind.MESSAGE -> {
                 val body = confirm.messageText?.trim()?.takeIf { it.isNotEmpty() }
-                if (body != null) {
-                    "Message $recipient on $appOrNum: $body?"
-                } else {
-                    "Message $recipient on $appOrNum?"
+                when {
+                    body != null && body.startsWith("File:") && appOrNum.equals(recipient, ignoreCase = true) ->
+                        "Share $body to $appOrNum?"
+                    body != null && appOrNum.equals(recipient, ignoreCase = true) ->
+                        "Send to $appOrNum: $body?"
+                    body != null ->
+                        "Message $recipient on $appOrNum: $body?"
+                    else ->
+                        "Message $recipient on $appOrNum?"
                 }
             }
 
@@ -129,6 +137,7 @@ class VoiceApprovalController(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val voiceTimeoutMs: Long = VOICE_CONFIRM_TIMEOUT_MS,
     private val echoGuardTailMs: Long = ECHO_GUARD_TAIL_MS,
+    private val maxUnclearRetries: Int = 1,
 ) {
     private val lock = Any()
     private var active: ActiveApprovalChallenge? = null
@@ -164,6 +173,7 @@ class VoiceApprovalController(
             readoutText = ApprovalFingerprint.buildReadoutText(confirm),
             createdAtMs = now,
             phase = initialPhase,
+            readoutRequired = confirm.voiceApprovalEligible && readoutRequired,
             readoutFinishedAtMs = if (initialPhase == ApprovalPhase.AWAITING_USER) now else 0L,
             expiresAtMs = if (confirm.voiceApprovalEligible) now + voiceTimeoutMs + READOUT_GRACE_MS else now + TAP_CONFIRM_TIMEOUT_MS,
         )
@@ -367,14 +377,36 @@ class VoiceApprovalController(
             }
 
             SpokenDecision.UNCLEAR -> {
-                // Unclear speech cancels immediately (never approves or stays silently open).
-                resolveLocked(approved = false, token = null)
-                VoiceTranscriptResult(
-                    handled = true,
-                    decision = SpokenDecision.UNCLEAR,
-                    approved = false,
-                    rejectedReason = ApprovalRejectionReason.UNCLEAR_SPEECH,
-                )
+                if (ch.unclearCount < maxUnclearRetries) {
+                    ch.unclearCount += 1
+                    if (ch.readoutRequired) {
+                        // Wait for the single retry readout to finish before opening the fresh 20s window.
+                        ch.phase = ApprovalPhase.READING_OUT
+                        ch.readoutFinishedAtMs = 0L
+                        ch.expiresAtMs = now + voiceTimeoutMs + READOUT_GRACE_MS
+                    } else {
+                        ch.phase = ApprovalPhase.AWAITING_USER
+                        ch.readoutFinishedAtMs = now
+                        ch.expiresAtMs = now + voiceTimeoutMs
+                    }
+                    VoiceTranscriptResult(
+                        handled = true,
+                        decision = SpokenDecision.UNCLEAR,
+                        approved = false,
+                        rejectedReason = ApprovalRejectionReason.UNCLEAR_SPEECH,
+                        retryRequested = true,
+                    )
+                } else {
+                    // Second unclear answer cancels immediately (never approves).
+                    resolveLocked(approved = false, token = null)
+                    VoiceTranscriptResult(
+                        handled = true,
+                        decision = SpokenDecision.UNCLEAR,
+                        approved = false,
+                        rejectedReason = ApprovalRejectionReason.UNCLEAR_SPEECH,
+                        retryRequested = false,
+                    )
+                }
             }
         }
     }

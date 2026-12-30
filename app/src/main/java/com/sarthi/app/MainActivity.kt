@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,6 +101,7 @@ import com.sarthi.app.ui.SettingsScreen
 import com.sarthi.app.voice.ScreenShareService
 import com.sarthi.app.voice.ScreenShareStateHolder
 import com.sarthi.app.voice.VoiceForegroundService
+import com.sarthi.app.voice.VoicePreferences
 import com.sarthi.app.voice.VoiceSessionManager
 
 class MainActivity : ComponentActivity() {
@@ -578,6 +580,10 @@ class MainActivity : ComponentActivity() {
                 val pendingConfirmNotice by SarthiAccessibilityService.pendingConfirmNotice.collectAsStateWithLifecycle()
                 val filesStateForSettings by filesViewModel.uiState.collectAsStateWithLifecycle()
                 var showQuickCommandSheet by remember { mutableStateOf(false) }
+                var autoStartVoiceOnOpen by remember {
+                    mutableStateOf(VoicePreferences.isAutoStartOnOpen(this@MainActivity))
+                }
+                var autoStartConsumedForLaunch by rememberSaveable { mutableStateOf(false) }
                 var onboardingState by remember { mutableStateOf(OnboardingStore.load(this@MainActivity)) }
                 var showFirstRunSetupGuide by remember { mutableStateOf(false) }
                 val reducedMotion = rememberReducedMotion()
@@ -662,6 +668,24 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                     return@SarthiTheme
+                }
+
+                // Optional auto-start Live Voice on app open (after onboarding, privacy, key, mic permission & unlocked).
+                LaunchedEffect(autoStartVoiceOnOpen, autoStartConsumedForLaunch) {
+                    if (autoStartConsumedForLaunch) return@LaunchedEffect
+                    autoStartConsumedForLaunch = true
+                    if (!autoStartVoiceOnOpen || voiceState.isRunning) return@LaunchedEffect
+                    val km = getSystemService(android.app.KeyguardManager::class.java)
+                    if (km?.isKeyguardLocked == true) return@LaunchedEffect
+                    val hasKey = EncryptedApiKeyStore.create(this@MainActivity).hasKey()
+                    val micGranted = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (hasKey && micGranted) {
+                        Log.i(TAG, "Auto-starting Live Voice on app open")
+                        VoiceForegroundService.start(this@MainActivity)
+                    }
                 }
 
                 LaunchedEffect(uiState.taskState.status) {
@@ -1041,6 +1065,11 @@ class MainActivity : ComponentActivity() {
                             onOpenSetupGuide = viewModel::openSetupGuide,
                             onOpenPrivacy = viewModel::openPrivacy,
                             onOpenAbout = viewModel::openAbout,
+                            autoStartVoiceOnOpen = autoStartVoiceOnOpen,
+                            onToggleAutoStartVoiceOnOpen = { enabled ->
+                                autoStartVoiceOnOpen = enabled
+                                VoicePreferences.setAutoStartOnOpen(this@MainActivity, enabled)
+                            },
                             historyRecallEnabled = historyRecallOn,
                             onToggleHistoryRecall = { enabled ->
                                 historyRecallOn = enabled

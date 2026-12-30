@@ -51,10 +51,11 @@ class SafetyGate(
             )
         }
 
-        // Screenshot, visual highlight, notification reads, and read-only web search are allowed outside blocked apps.
+        // Screenshot, visual highlight, notification reads, file metadata search, and read-only web search are allowed outside blocked apps.
         if (action is AgentAction.Screenshot ||
             action is AgentAction.Highlight ||
             action is AgentAction.ReadNotifications ||
+            action is AgentAction.FindFiles ||
             action is AgentAction.WebSearch
         ) {
             return SafetyDecision.Allow
@@ -93,6 +94,37 @@ class SafetyGate(
                     appOrNumber = number,
                     messageText = null,
                     actionSummary = actionSummary,
+                ),
+            )
+        }
+
+        // 1d. BLOCK blocked target apps & CONFIRM explicit sharing for generic ShareFileToApp.
+        if (action is AgentAction.ShareFileToApp) {
+            val targetPkg = context.resolvedAppPackage?.trim()
+            val targetLabel = context.resolvedAppLabel?.takeIf { it.isNotBlank() } ?: action.appName
+            if (!targetPkg.isNullOrEmpty() && targetPkg in blockedPackages) {
+                return SafetyDecision.Block(
+                    "Blocked: sharing files to $targetLabel ($targetPkg) is prohibited by safety rules.",
+                )
+            }
+            val captionNote = action.text?.trim()?.takeIf { it.isNotEmpty() }?.let { "\nPrompt: $it" }.orEmpty()
+            val msgSummary = "File: ${action.fileName}$captionNote"
+            return SafetyDecision.Confirm(
+                reason = "Confirm sharing this local file to $targetLabel.",
+                appLabel = targetLabel,
+                actionSummary = "Share \"${action.fileName}\" to $targetLabel",
+                voiceApprovalEligible = true,
+                approvalKind = ApprovalKind.MESSAGE,
+                recipient = targetLabel,
+                appOrNumber = targetLabel,
+                messageText = msgSummary,
+                fingerprint = ApprovalFingerprint.compute(
+                    kind = ApprovalKind.MESSAGE,
+                    packageName = targetPkg ?: targetLabel.lowercase(Locale.ROOT),
+                    recipient = targetLabel,
+                    appOrNumber = targetLabel,
+                    messageText = msgSummary,
+                    actionSummary = "Share \"${action.fileName}\" to $targetLabel",
                 ),
             )
         }

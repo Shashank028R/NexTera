@@ -13,6 +13,7 @@ import com.sarthi.app.safety.SafetyGate
 import com.sarthi.app.safety.ScrollDirection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 /**
  * Result of resolving a target node before acting (freshness re-checked).
@@ -39,6 +40,15 @@ interface ActionBackend {
     fun currentMessageDraftText(): String? = null
     fun readScreenJson(): String
     fun readNotificationsJson(): ActionResult = ActionResult.Error("Notification reading not supported.")
+    suspend fun findFilesJson(query: String, fileType: String? = null): ActionResult =
+        ActionResult.Error("File search not supported.")
+    suspend fun performShareFileToApp(
+        fileName: String,
+        targetPackage: String,
+        targetLabel: String,
+        fileId: String? = null,
+        text: String? = null,
+    ): ActionResult = ActionResult.Error("File sharing not supported.")
     fun lookupFreshTarget(id: Int): TargetLookupResult
     fun resolveLauncherApp(name: String): ResolvedAppInfo?
     fun resolveContact(query: String): ContactLookupResult =
@@ -75,6 +85,8 @@ class ActionExecutor(
     private val confirmationHandler: suspend (SafetyDecision.Confirm) -> Boolean,
     private val confirmTokenHandler: (suspend (SafetyDecision.Confirm) -> ApprovalToken?)? = null,
     private val tokenValidator: ((ApprovalToken?, String) -> Boolean)? = null,
+    private val onApprovalCompleted: (String) -> Unit = {},
+    private val onApprovalCancelled: (String) -> Unit = {},
     private val logEvent: (String) -> Unit = {},
 ) {
     suspend fun execute(action: AgentAction): ActionResult {
@@ -128,11 +140,12 @@ class ActionExecutor(
         @Suppress("UNCHECKED_CAST")
         val resolvedTarget = (targetInfo as? Pair<NodeTargetInfo?, ActionResult.Error?>)?.first
 
-        val resolvedApp = if (action is AgentAction.OpenApp) {
-            backend.resolveLauncherApp(action.name)
+        val resolvedApp = when (action) {
+            is AgentAction.OpenApp -> backend.resolveLauncherApp(action.name)
                 ?: return ActionResult.Error("App \"${action.name}\" not found.")
-        } else {
-            null
+            is AgentAction.ShareFileToApp -> backend.resolveLauncherApp(action.appName)
+                ?: return ActionResult.Error("App \"${action.appName}\" not found.")
+            else -> null
         }
 
         val resolvedCall = if (action is AgentAction.CallContact) {
@@ -173,6 +186,7 @@ class ActionExecutor(
             screenSummaryText = backend.currentScreenSummaryText(),
         )
 
+        var approvedFingerprintToFinalize: String? = null
         when (val decision = safetyGate.evaluate(action, safetyContext)) {
             is SafetyDecision.Block -> {
                 logEvent("Action BLOCKED: ${action.javaClass.simpleName}")
@@ -214,41 +228,58 @@ class ActionExecutor(
                 }
                 // Phase 17: Verify single-use approval token & exact fingerprint (recipient/number/text unchanged).
                 if (decision.approvalKind == ApprovalKind.MESSAGE || decision.approvalKind == ApprovalKind.CALL) {
-                    val freshRecipient = if (decision.approvalKind == ApprovalKind.CALL) {
-                        callLabel ?: backend.currentMessageRecipient()
+                    val freshFingerprint = if (action is AgentAction.ShareFileToApp) {
+                        val freshTargetPkg = resolvedApp?.packageName?.trim()
+                        val freshTargetLabel = resolvedApp?.label?.takeIf { it.isNotBlank() } ?: action.appName
+                        val captionNote = action.text?.trim()?.takeIf { it.isNotEmpty() }?.let { "\nPrompt: $it" }.orEmpty()
+                        val msgSummary = "File: ${action.fileName}$captionNote"
+                        ApprovalFingerprint.compute(
+                            kind = ApprovalKind.MESSAGE,
+                            packageName = freshTargetPkg ?: freshTargetLabel.lowercase(Locale.ROOT),
+                            recipient = freshTargetLabel,
+                            appOrNumber = freshTargetLabel,
+                            messageText = msgSummary,
+                            actionSummary = decision.actionSummary,
+                        )
                     } else {
-                        backend.currentMessageRecipient()
-                    }
-                    val freshAppOrNumber = if (decision.approvalKind == ApprovalKind.CALL) {
-                        resolvedCall?.number ?: decision.appOrNumber
-                    } else {
-                        backend.appLabelForPackage(backend.currentForegroundPackage())
-                    }
-                    val freshDraft = if (decision.approvalKind == ApprovalKind.MESSAGE) {
-                        backend.currentMessageDraftText()
-                    } else {
-                        null
-                    }
-                    val freshFingerprint = ApprovalFingerprint.compute(
-                        kind = decision.approvalKind,
-                        packageName = if (decision.approvalKind == ApprovalKind.CALL && action is AgentAction.CallContact) {
-                            "phone"
+                        val freshRecipient = if (decision.approvalKind == ApprovalKind.CALL) {
+                            callLabel ?: backend.currentMessageRecipient()
                         } else {
-                            backend.currentForegroundPackage()
-                        },
-                        recipient = freshRecipient,
-                        appOrNumber = freshAppOrNumber,
-                        messageText = freshDraft,
-                        actionSummary = decision.actionSummary,
-                    )
+                            backend.currentMessageRecipient()
+                        }
+                        val freshAppOrNumber = if (decision.approvalKind == ApprovalKind.CALL) {
+                            resolvedCall?.number ?: decision.appOrNumber
+                        } else {
+                            backend.appLabelForPackage(backend.currentForegroundPackage())
+                        }
+                        val freshDraft = if (decision.approvalKind == ApprovalKind.MESSAGE) {
+                            backend.currentMessageDraftText()
+                        } else {
+                            null
+                        }
+                        ApprovalFingerprint.compute(
+                            kind = decision.approvalKind,
+                            packageName = if (decision.approvalKind == ApprovalKind.CALL && action is AgentAction.CallContact) {
+                                "phone"
+                            } else {
+                                backend.currentForegroundPackage()
+                            },
+                            recipient = freshRecipient,
+                            appOrNumber = freshAppOrNumber,
+                            messageText = freshDraft,
+                            actionSummary = decision.actionSummary,
+                        )
+                    }
                     if (decision.fingerprint.isNotBlank() && freshFingerprint != decision.fingerprint) {
                         logEvent("Action DENIED: fingerprint mismatch after approval")
                         return ActionResult.Denied("Recipient, number, or message text changed after approval — please re-approve.")
                     }
                     if (tokenValidator != null && !tokenValidator.invoke(approvedToken, freshFingerprint)) {
+                        onApprovalCancelled(decision.fingerprint)
                         logEvent("Action DENIED: approval token invalid, expired, or already used")
                         return ActionResult.Denied("Approval token expired, already used, or details changed — please re-approve.")
                     }
+                    approvedFingerprintToFinalize = decision.fingerprint
                 }
             }
 
@@ -256,10 +287,19 @@ class ActionExecutor(
         }
 
         if (killSwitch.isCancelledSince(startGeneration)) {
+            approvedFingerprintToFinalize?.let(onApprovalCancelled)
             return ActionResult.Cancelled("Stopped by kill switch.")
         }
 
-        return dispatch(action, resolvedApp, resolvedCall)
+        val dispatched = dispatch(action, resolvedApp, resolvedCall)
+        if (approvedFingerprintToFinalize != null) {
+            if (dispatched is ActionResult.Success) {
+                onApprovalCompleted(approvedFingerprintToFinalize)
+            } else {
+                onApprovalCancelled(approvedFingerprintToFinalize)
+            }
+        }
+        return dispatched
     }
 
     private fun lookupOrError(id: Int): Pair<NodeTargetInfo?, ActionResult.Error?> {
@@ -276,6 +316,17 @@ class ActionExecutor(
     ): ActionResult {
         return when (action) {
             AgentAction.ReadNotifications -> backend.readNotificationsJson()
+            is AgentAction.FindFiles -> backend.findFilesJson(action.query, action.fileType)
+            is AgentAction.ShareFileToApp -> {
+                val app = resolvedApp ?: return ActionResult.Error("App \"${action.appName}\" not found.")
+                backend.performShareFileToApp(
+                    fileName = action.fileName,
+                    targetPackage = app.packageName,
+                    targetLabel = app.label,
+                    fileId = action.fileId,
+                    text = action.text,
+                )
+            }
             AgentAction.Screenshot -> backend.performScreenshot()
             is AgentAction.Highlight -> backend.performHighlight(action.id, action.label)
             is AgentAction.Tap -> backend.performTap(action.id)

@@ -19,19 +19,26 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Full-duplex voice audio engine:
  * - Mic capture: PCM 16 kHz mono, VOICE_COMMUNICATION source with hardware AcousticEchoCanceler.
- * - Playback: PCM 24 kHz mono, USAGE_VOICE_COMMUNICATION routed to main loudspeaker (unless headset connected).
+ * - Playback: PCM 24 kHz mono on a dedicated worker thread reading from [PlaybackQueueBuffer]
+ *   with WRITE_NON_BLOCKING small slices so interruption stops audio immediately (never blocked
+ *   behind WRITE_BLOCKING) and late chunks from old reply generations are discarded.
  */
 class LiveAudioEngine(
     context: Context,
     private val onAudioChunkBase64: (String) -> Unit,
     private val onLevelChanged: (micLevel: Float, isOutput: Boolean) -> Unit = { _, _ -> },
+    private val onPlaybackDrained: (generation: Long) -> Unit = {},
 ) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val capturing = AtomicBoolean(false)
     private val muted = AtomicBoolean(false)
+    private val playbackQueue = PlaybackQueueBuffer()
 
     @Volatile
     private var lastLevelEmitMs: Long = 0L
+
+    @Volatile
+    private var lastWasPlayingData: Boolean = false
 
     fun setMuted(isMuted: Boolean) {
         muted.set(isMuted)
@@ -42,6 +49,9 @@ class LiveAudioEngine(
 
     @Volatile
     private var captureThread: Thread? = null
+
+    @Volatile
+    private var playbackThread: Thread? = null
 
     @Volatile
     private var audioRecord: AudioRecord? = null
@@ -55,8 +65,16 @@ class LiveAudioEngine(
     @Volatile
     private var audioTrack: AudioTrack? = null
 
-    private val playbackLock = Any()
+    private val trackStateLock = Any()
     private var previousAudioMode: Int = AudioManager.MODE_NORMAL
+
+    fun currentReplyGeneration(): Long = playbackQueue.currentGeneration()
+
+    fun startNewReplyGeneration(): Long = playbackQueue.startNewReplyGeneration()
+
+    fun hasBufferedAudio(): Boolean = playbackQueue.bufferedBytes() > 0
+
+    fun isPlaybackPaused(): Boolean = playbackQueue.isPaused()
 
     @SuppressLint("MissingPermission")
     fun start(): Boolean {
@@ -128,6 +146,11 @@ class LiveAudioEngine(
             return false
         }
 
+        playbackThread = Thread(::runPlaybackLoop, "NexTera-AudioPlayback").apply {
+            isDaemon = true
+            start()
+        }
+
         captureThread = Thread({
             val buffer = ByteArray(CHUNK_BYTES)
             while (capturing.get()) {
@@ -144,45 +167,134 @@ class LiveAudioEngine(
             }
         }, "NexTera-MicCapture").apply { start() }
 
-        Log.i(TAG, "LiveAudioEngine started (16kHz in / 24kHz out)")
+        Log.i(TAG, "LiveAudioEngine started (16kHz in / 24kHz out, queued playback)")
         return true
     }
 
-    fun playPcm24kBase64(base64Data: String) {
-        if (!capturing.get()) return
-        val pcmBytes = runCatching { Base64.decode(base64Data, Base64.DEFAULT) }.getOrNull() ?: return
-        emitLevel(AudioLevelCalculator.computePcm16Rms(pcmBytes, pcmBytes.size), isOutput = true)
-        synchronized(playbackLock) {
-            val track = audioTrack ?: return
-            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                runCatching { track.play() }
-            }
-            var offset = 0
-            while (offset < pcmBytes.size && capturing.get()) {
-                val written = track.write(pcmBytes, offset, pcmBytes.size - offset, AudioTrack.WRITE_BLOCKING)
-                if (written <= 0) break
-                offset += written
-            }
-        }
+    /**
+     * Enqueues decoded PCM onto the playback worker thread without blocking the caller.
+     * Chunks from older/discarded generations are dropped immediately.
+     */
+    fun playPcm24kBase64(
+        base64Data: String,
+        generation: Long = playbackQueue.currentGeneration(),
+    ): Boolean {
+        if (!capturing.get()) return false
+        val pcmBytes = runCatching { Base64.decode(base64Data, Base64.DEFAULT) }.getOrNull() ?: return false
+        if (pcmBytes.isEmpty()) return false
+        return playbackQueue.enqueue(generation, pcmBytes)
     }
 
     /**
-     * Immediately drops queued output audio when the user interrupts the model.
+     * Pauses and flushes hardware AudioTrack immediately WITHOUT blocking behind writes,
+     * preserving unplayed PCM and exact byte offset so a false interruption can resume.
      */
-    fun flushPlayback() {
-        synchronized(playbackLock) {
-            val track = audioTrack ?: return
-            runCatching {
-                track.pause()
-                track.flush()
-                track.play()
+    fun pausePlaybackForInterruption(): PlaybackQueueBuffer.PauseSnapshot {
+        val startMs = System.currentTimeMillis()
+        val snap = playbackQueue.pauseForBargeIn()
+        synchronized(trackStateLock) {
+            val track = audioTrack
+            if (track != null) {
+                runCatching {
+                    track.pause()
+                    track.flush()
+                }
             }
         }
-        Log.i(TAG, "Playback buffer flushed (interrupted)")
+        lastWasPlayingData = false
+        val flushMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+        Log.i(
+            TAG,
+            "TIMING interrupt: gen=${snap.generation} flush_ms=${flushMs}ms buffered_bytes=${snap.bufferedBytes} action=pause",
+        )
+        return snap
+    }
+
+    /**
+     * Resumes playback from the exact unplayed PCM byte offset saved on pause.
+     */
+    fun resumePausedPlayback(): Int {
+        val restored = playbackQueue.resumePaused()
+        if (restored > 0) {
+            synchronized(trackStateLock) {
+                val track = audioTrack
+                if (track != null && track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    runCatching { track.play() }
+                }
+            }
+        }
+        Log.i(TAG, "TIMING interrupt: gen=${playbackQueue.currentGeneration()} action=resume restored_bytes=$restored")
+        return restored
+    }
+
+    /**
+     * Immediately drops all queued, paused, and buffered hardware audio and advances the
+     * reply generation ID so late chunks from the interrupted reply are discarded.
+     */
+    fun flushPlayback(): Pair<Long, Int> {
+        val startMs = System.currentTimeMillis()
+        val (newGen, dropped) = playbackQueue.discardAndAdvanceGeneration()
+        synchronized(trackStateLock) {
+            val track = audioTrack
+            if (track != null) {
+                runCatching {
+                    track.pause()
+                    track.flush()
+                    track.play()
+                }
+            }
+        }
+        lastWasPlayingData = false
+        val flushMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+        Log.i(TAG, "TIMING interrupt: gen=$newGen flush_ms=${flushMs}ms dropped_bytes=$dropped action=discard_flush")
+        return newGen to dropped
+    }
+
+    private fun runPlaybackLoop() {
+        while (capturing.get()) {
+            val pair = playbackQueue.awaitHead(timeoutMs = 40L)
+            if (pair == null) {
+                if (lastWasPlayingData && !playbackQueue.isPaused() && !playbackQueue.hasPlayableAudio()) {
+                    lastWasPlayingData = false
+                    onPlaybackDrained(playbackQueue.currentGeneration())
+                }
+                continue
+            }
+            val (chunk, epoch) = pair
+            val remaining = chunk.remaining
+            if (remaining <= 0) {
+                playbackQueue.markConsumed(epoch, 0)
+                continue
+            }
+            val sliceLen = minOf(remaining, PLAYBACK_SLICE_BYTES)
+            val written = synchronized(trackStateLock) {
+                if (!capturing.get() || playbackQueue.isPaused() || playbackQueue.currentEpoch() != epoch) {
+                    0
+                } else {
+                    val track = audioTrack ?: return@synchronized -1
+                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        runCatching { track.play() }
+                    }
+                    track.write(chunk.bytes, chunk.offset, sliceLen, AudioTrack.WRITE_NON_BLOCKING)
+                }
+            }
+            if (written > 0) {
+                lastWasPlayingData = true
+                playbackQueue.markConsumed(epoch, written)
+                emitLevel(AudioLevelCalculator.computePcm16Rms(chunk.bytes, written), isOutput = true)
+            } else if (written == 0 && !playbackQueue.isPaused()) {
+                // Hardware buffer momentarily full; yield briefly so pause/flush stays instant.
+                runCatching { Thread.sleep(10L) }
+            }
+        }
     }
 
     fun stop() {
         if (!capturing.getAndSet(false) && audioRecord == null && audioTrack == null) return
+
+        playbackQueue.close()
+        playbackThread?.interrupt()
+        playbackThread = null
 
         captureThread?.interrupt()
         captureThread = null
@@ -195,7 +307,7 @@ class LiveAudioEngine(
         runCatching { audioRecord?.release() }
         audioRecord = null
 
-        synchronized(playbackLock) {
+        synchronized(trackStateLock) {
             runCatching { audioTrack?.pause() }
             runCatching { audioTrack?.flush() }
             runCatching { audioTrack?.stop() }
@@ -286,5 +398,7 @@ class LiveAudioEngine(
         const val OUTPUT_SAMPLE_RATE_HZ = 24_000
         // 30 ms of 16 kHz mono 16-bit PCM (960 bytes) — cuts mic buffering latency vs 100 ms chunks.
         const val CHUNK_BYTES = 960
+        // 40 ms of 24 kHz mono 16-bit PCM (1920 bytes) — short non-blocking slices keep pause/flush instant.
+        const val PLAYBACK_SLICE_BYTES = 1_920
     }
 }

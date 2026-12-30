@@ -342,6 +342,59 @@ object PhoneFileHelper {
     }
 
     /**
+     * Generic Android `ACTION_SEND` file share to ANY target app package (e.g., ChatGPT, Claude,
+     * Gmail, Drive, WhatsApp). MUST only be called AFTER explicit SafetyGate approval.
+     * Uses `FileProvider` + `ClipData.newRawUri` + `grantUriPermission` for Android 14/15 safety.
+     */
+    fun shareFileToApp(
+        context: Context,
+        entry: FileIndexEntry,
+        targetPackage: String,
+        targetAppLabel: String,
+        text: String? = null,
+        extraRecipientJid: String? = null,
+    ): Pair<Boolean, String> {
+        val (uri, mime) = resolveUriAndMime(context, entry)
+            ?: return false to "Could not prepare \"${entry.displayName}\" for sharing (it may have been moved or deleted)."
+
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            setPackage(targetPackage)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri(entry.displayName, uri)
+            if (!extraRecipientJid.isNullOrBlank()) {
+                putExtra("jid", extraRecipientJid)
+            }
+            if (!text.isNullOrBlank()) {
+                putExtra(Intent.EXTRA_TEXT, text.trim())
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        // Verify the target app actually accepts ACTION_SEND for this file type (fallback to */* if needed).
+        val resolved = context.packageManager.queryIntentActivities(shareIntent, 0)
+        val finalIntent = if (resolved.isNotEmpty()) {
+            shareIntent
+        } else {
+            Intent(shareIntent).apply { type = "*/*" }
+        }
+        val finalResolved = context.packageManager.queryIntentActivities(finalIntent, 0)
+        if (finalResolved.isEmpty()) {
+            return false to "$targetAppLabel does not accept direct share intents for .${entry.extension} files."
+        }
+
+        runCatching {
+            context.grantUriPermission(targetPackage, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return runCatching {
+            context.startActivity(finalIntent)
+            true to "Shared \"${entry.displayName}\" to $targetAppLabel."
+        }.getOrElse { e ->
+            false to "Could not share \"${entry.displayName}\" to $targetAppLabel (${e.javaClass.simpleName})."
+        }
+    }
+
+    /**
      * Opens WhatsApp's share screen with the local file attached (and targeted to the contact's
      * JID when [recipientDigits] is a valid phone number).
      * MUST only be called AFTER explicit user approval via SafetyGate / requestMessageApproval.
@@ -358,36 +411,21 @@ object PhoneFileHelper {
             runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
         } ?: return false to "WhatsApp is not installed on this device."
 
-        val (uri, mime) = resolveUriAndMime(context, entry)
-            ?: return false to "Could not prepare \"${entry.displayName}\" for sharing (it may have been moved or deleted)."
-
-        runCatching {
-            context.grantUriPermission(waPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
         val cleanDigits = com.sarthi.app.fastactions.FastActionLinks.normalizeWhatsAppDigits(recipientDigits)
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = mime
-            setPackage(waPkg)
-            putExtra(Intent.EXTRA_STREAM, uri)
-            clipData = android.content.ClipData.newRawUri(entry.displayName, uri)
-            if (cleanDigits.length >= 7) {
-                putExtra("jid", "$cleanDigits@s.whatsapp.net")
-            }
-            if (!caption.isNullOrBlank()) {
-                putExtra(Intent.EXTRA_TEXT, caption.trim())
-            }
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        return runCatching {
-            context.startActivity(shareIntent)
-            val targetNote = if (cleanDigits.length >= 7) {
-                "for $recipientName"
-            } else {
-                "— please select $recipientName in WhatsApp"
-            }
+        val jid = if (cleanDigits.length >= 7) "$cleanDigits@s.whatsapp.net" else null
+        val (ok, msg) = shareFileToApp(
+            context = context,
+            entry = entry,
+            targetPackage = waPkg,
+            targetAppLabel = "WhatsApp",
+            text = caption,
+            extraRecipientJid = jid,
+        )
+        return if (ok) {
+            val targetNote = if (jid != null) "for $recipientName" else "— please select $recipientName in WhatsApp"
             true to "Opened WhatsApp share preview with \"${entry.displayName}\" $targetNote. Review and tap Send in WhatsApp to finish."
-        }.getOrElse { e ->
-            false to "Could not share \"${entry.displayName}\" to WhatsApp (${e.javaClass.simpleName})."
+        } else {
+            false to msg
         }
     }
 }

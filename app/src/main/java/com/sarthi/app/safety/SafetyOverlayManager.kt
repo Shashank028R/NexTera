@@ -20,6 +20,8 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
@@ -176,7 +178,83 @@ class SafetyOverlayManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val approvalController = VoiceApprovalController()
+    private val approvalDeduplicator = ApprovalDeduplicator()
     private val readoutSpeaker = ApprovalReadoutSpeaker(context)
+    private val userTurnSeq = java.util.concurrent.atomic.AtomicLong(1L)
+    private var activeAudioFocusRequest: AudioFocusRequest? = null
+    private var onApprovalRetryRequested: ((String) -> Unit)? = null
+    private var onMediaPauseFailed: ((String) -> Unit)? = null
+
+    fun setApprovalEventCallbacks(
+        onRetryRequested: (String) -> Unit,
+        onMediaStillPlaying: (String) -> Unit,
+    ) {
+        onApprovalRetryRequested = onRetryRequested
+        onMediaPauseFailed = onMediaStillPlaying
+    }
+
+    fun notifyUserTurnStarted(): Long = userTurnSeq.incrementAndGet()
+
+    fun markApprovalCompleted(fingerprint: String) {
+        if (fingerprint.isNotBlank()) approvalDeduplicator.markCompleted(fingerprint)
+    }
+
+    fun markApprovalCancelled(fingerprint: String) {
+        if (fingerprint.isNotBlank()) approvalDeduplicator.markCancelled(fingerprint)
+    }
+
+    fun isApprovalPendingOrRunning(fingerprint: String): Boolean {
+        val probe = approvalController.activeChallenge()
+        return probe != null && probe.fingerprint == fingerprint && !probe.consumed
+    }
+
+    /**
+     * Requests transient exclusive audio focus so other media (e.g., YouTube/music) pauses
+     * before the approval readout begins. Polls briefly to confirm playback actually stopped.
+     */
+    private suspend fun requestApprovalAudioFocusAndConfirmPaused(shortId: String): Boolean {
+        val startMs = System.currentTimeMillis()
+        val focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setAcceptsDelayedFocusGain(false)
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener({ }, mainHandler)
+            .build()
+        val grant = runCatching { audioManager.requestAudioFocus(focusReq) }
+            .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        if (grant != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            Log.i(TAG, "TIMING approval: id=$shortId event=focus_failed_tap_only reason=grant_denied elapsed=${System.currentTimeMillis() - startMs}ms")
+            return false
+        }
+        activeAudioFocusRequest = focusReq
+        if (!audioManager.isMusicActive) {
+            Log.i(TAG, "TIMING approval: id=$shortId event=focus_ok reason=already_quiet elapsed=${System.currentTimeMillis() - startMs}ms")
+            return true
+        }
+        // Wait up to 800 ms for the external media app to pause after receiving audio focus loss.
+        val deadline = startMs + 800L
+        while (System.currentTimeMillis() < deadline) {
+            kotlinx.coroutines.delay(100L)
+            if (!audioManager.isMusicActive) {
+                Log.i(TAG, "TIMING approval: id=$shortId event=focus_ok reason=paused_after_wait elapsed=${System.currentTimeMillis() - startMs}ms")
+                return true
+            }
+        }
+        Log.i(TAG, "TIMING approval: id=$shortId event=focus_failed_tap_only reason=media_still_playing elapsed=${System.currentTimeMillis() - startMs}ms")
+        return false
+    }
+
+    private fun releaseApprovalAudioFocus(shortId: String) {
+        val req = activeAudioFocusRequest ?: return
+        activeAudioFocusRequest = null
+        runCatching { audioManager.abandonAudioFocusRequest(req) }
+        Log.i(TAG, "TIMING approval: id=$shortId event=focus_released")
+    }
 
     // Compact STOP pill (used only for text-only tasks when Voice bar is hidden)
     private var pillContainer: LinearLayout? = null
@@ -726,9 +804,11 @@ class SafetyOverlayManager(
         approvalController.isAwaitingVoiceApproval()
 
     fun markActiveReadoutFinished(): Boolean {
+        val activeCh = approvalController.activeChallenge()
         val transitioned = approvalController.markActiveReadoutFinished()
         if (transitioned) {
-            Log.i(TAG, "Voice approval readout finished (Live TurnComplete); 20s allow window open")
+            val shortId = activeCh?.let { ApprovalDeduplicator.shortId(it.fingerprint) } ?: "none"
+            Log.i(TAG, "TIMING approval: id=$shortId event=readout_done mode=live")
             activeConfirmBadgeUpdater?.invoke(
                 "Say \"Allow\", \"Send\", \"Yes\", \"Haan\" or \"Bhej do\" (20s)",
                 System.currentTimeMillis() + VoiceApprovalController.VOICE_CONFIRM_TIMEOUT_MS,
@@ -744,6 +824,8 @@ class SafetyOverlayManager(
         transcript: String,
         isSpeakerPlaying: Boolean,
     ): VoiceTranscriptResult {
+        val activeCh = approvalController.activeChallenge()
+        val shortId = activeCh?.let { ApprovalDeduplicator.shortId(it.fingerprint) } ?: "none"
         val result = approvalController.submitTranscript(
             transcript = transcript,
             source = TranscriptSource.LIVE_MIC,
@@ -754,11 +836,18 @@ class SafetyOverlayManager(
         if (result.handled) {
             Log.i(
                 TAG,
-                "Voice approval check: decision=${result.decision} approved=${result.approved} reason=${result.rejectedReason}",
+                "TIMING approval: id=$shortId event=decision decision=${result.decision} approved=${result.approved} retry=${result.retryRequested} reason=${result.rejectedReason}",
             )
-            if (!result.approved) {
+            if (result.retryRequested && activeCh != null) {
+                activeConfirmBadgeUpdater?.invoke(
+                    "Didn't catch that — say Allow, Send, Yes, Haan or Bhej do (20s)",
+                    approvalController.activeChallenge()?.expiresAtMs ?: (System.currentTimeMillis() + VoiceApprovalController.VOICE_CONFIRM_TIMEOUT_MS),
+                )
+                Log.i(TAG, "TIMING approval: id=$shortId event=unclear_retry")
+                onApprovalRetryRequested?.invoke(activeCh.readoutText)
+            } else if (!result.approved) {
                 val hint = when (result.rejectedReason) {
-                    ApprovalRejectionReason.SPEAKER_PLAYING -> "Speaker audio active — say Send again or tap Allow"
+                    ApprovalRejectionReason.SPEAKER_PLAYING -> "Other media is still playing — tap Allow or Deny"
                     ApprovalRejectionReason.ECHO_TAIL -> "Please repeat Send / Bhej do or tap Allow"
                     ApprovalRejectionReason.DEVICE_LOCKED -> "Unlock phone first to approve"
                     else -> null
@@ -797,7 +886,28 @@ class SafetyOverlayManager(
         confirm: SafetyDecision.Confirm,
         overrideTimeoutMs: Long? = null,
     ): ApprovalToken? {
+        val dedupeKey = confirm.fingerprint.ifBlank {
+            ApprovalFingerprint.compute(
+                kind = confirm.approvalKind,
+                packageName = confirm.appLabel,
+                recipient = confirm.recipient,
+                appOrNumber = confirm.appOrNumber,
+                messageText = confirm.messageText,
+                actionSummary = confirm.actionSummary,
+            )
+        }
+        val shortId = ApprovalDeduplicator.shortId(dedupeKey)
+        val acquired = approvalDeduplicator.tryAcquire(
+            fingerprint = dedupeKey,
+            userTurnSeq = userTurnSeq.get(),
+        )
+        if (acquired is AcquireApprovalResult.SkipDuplicate) {
+            Log.i(TAG, "TIMING approval: id=${acquired.requestId} event=dedupe_skip reason=${acquired.reason}")
+            return null
+        }
+
         val deferred = CompletableDeferred<ApprovalToken?>()
+        val requestStartMs = System.currentTimeMillis()
         val voiceEligible = confirm.voiceApprovalEligible
         val effectiveTimeoutMs = overrideTimeoutMs ?: if (voiceEligible) {
             VoiceApprovalController.VOICE_CONFIRM_TIMEOUT_MS
@@ -805,24 +915,42 @@ class SafetyOverlayManager(
             CONFIRM_TIMEOUT_MS
         }
         val lockedNow = keyguardManager.isKeyguardLocked
-        val allowReadoutAndVoice = voiceEligible && !lockedNow
+        var allowReadoutAndVoice = voiceEligible && !lockedNow
+
+        // Keep speaker safety check: request audio focus to pause other media BEFORE readout,
+        // and confirm it actually paused. If it won't pause, fall back to tap-only approval.
+        var mediaPausedFailed = false
+        if (allowReadoutAndVoice) {
+            val pausedOk = requestApprovalAudioFocusAndConfirmPaused(shortId)
+            if (!pausedOk) {
+                allowReadoutAndVoice = false
+                mediaPausedFailed = true
+            }
+        }
         val useLiveVoiceReadout = allowReadoutAndVoice && liveVoiceModeActive
 
         val challenge = approvalController.startChallenge(
-            confirm = confirm,
+            confirm = confirm.copy(
+                voiceApprovalEligible = allowReadoutAndVoice,
+                fingerprint = dedupeKey,
+            ),
             readoutRequired = allowReadoutAndVoice,
         ) { approved, token ->
             deferred.complete(if (approved) token else null)
         }
+        Log.i(
+            TAG,
+            "TIMING approval: id=$shortId event=shown voiceEligible=$allowReadoutAndVoice mediaBlocked=$mediaPausedFailed locked=$lockedNow",
+        )
 
         val fallbackReadoutTimeout = Runnable {
             if (approvalController.activeChallenge()?.challengeId == challenge.challengeId &&
                 approvalController.activeChallenge()?.phase == ApprovalPhase.READING_OUT
             ) {
                 if (useLiveVoiceReadout) {
-                    Log.w(TAG, "Live readout TurnComplete timed out; switching card to tap-only")
+                    Log.w(TAG, "TIMING approval: id=$shortId event=readout_timeout mode=live_tap_only")
                 } else {
-                    Log.w(TAG, "TTS readout timed out; switching card to tap-only")
+                    Log.w(TAG, "TIMING approval: id=$shortId event=readout_timeout mode=tts_tap_only")
                     readoutSpeaker.stop()
                 }
                 approvalController.markReadoutFailedTapOnly(challenge.challengeId)
@@ -841,24 +969,31 @@ class SafetyOverlayManager(
                 confirm.approvalKind == ApprovalKind.MESSAGE
             val statusBadge = if (useMainBubble) {
                 showInlineBubbleApprovalInternal(
-                    confirm = confirm,
+                    confirm = confirm.copy(voiceApprovalEligible = allowReadoutAndVoice, fingerprint = dedupeKey),
                     challenge = challenge,
                     isLocked = lockedNow,
                     timeoutMs = effectiveTimeoutMs,
                 )
             } else {
                 showConfirmCardInternal(
-                    confirm = confirm,
+                    confirm = confirm.copy(voiceApprovalEligible = allowReadoutAndVoice, fingerprint = dedupeKey),
                     challenge = challenge,
                     isLocked = lockedNow,
                     timeoutMs = effectiveTimeoutMs,
                 )
             }
             activeConfirmBadgeUpdater = statusBadge
-            if (useLiveVoiceReadout) {
-                Log.i(TAG, "Voice approval using Gemini Live voice readout (no separate TTS)")
+            if (mediaPausedFailed) {
+                statusBadge?.invoke(
+                    "Other media is still playing — tap Allow or Deny",
+                    System.currentTimeMillis() + effectiveTimeoutMs,
+                )
+                onMediaPauseFailed?.invoke(challenge.readoutText)
+            } else if (useLiveVoiceReadout) {
+                Log.i(TAG, "TIMING approval: id=$shortId event=readout_start mode=live")
                 mainHandler.postDelayed(fallbackReadoutTimeout, 10_000L)
             } else if (allowReadoutAndVoice) {
+                Log.i(TAG, "TIMING approval: id=$shortId event=readout_start mode=tts")
                 mainHandler.postDelayed(fallbackReadoutTimeout, 8_000L)
                 readoutSpeaker.speak(
                     utteranceId = challenge.challengeId,
@@ -866,6 +1001,7 @@ class SafetyOverlayManager(
                     onDone = {
                         mainHandler.removeCallbacks(fallbackReadoutTimeout)
                         approvalController.markReadoutFinished(challenge.challengeId)
+                        Log.i(TAG, "TIMING approval: id=$shortId event=readout_done mode=tts elapsed=${System.currentTimeMillis() - requestStartMs}ms")
                         statusBadge?.invoke(
                             "Say \"Allow\", \"Send\", \"Yes\", \"Haan\" or \"Bhej do\" (20s)",
                             System.currentTimeMillis() + VoiceApprovalController.VOICE_CONFIRM_TIMEOUT_MS,
@@ -883,13 +1019,26 @@ class SafetyOverlayManager(
             }
         }
 
+        // Allow extra headroom in case one unclear retry adds a fresh 20s window.
         val waitLimitMs = if (allowReadoutAndVoice) {
-            effectiveTimeoutMs + 10_500L
+            effectiveTimeoutMs * 2L + 22_000L
         } else {
             effectiveTimeoutMs
         }
-        val result = withTimeoutOrNull(waitLimitMs) {
-            deferred.await()
+        val result = try {
+            withTimeoutOrNull(waitLimitMs) {
+                deferred.await()
+            }
+        } finally {
+            releaseApprovalAudioFocus(shortId)
+        }
+
+        if (result != null) {
+            approvalDeduplicator.markApprovedOrRunning(dedupeKey)
+            Log.i(TAG, "TIMING approval: id=$shortId event=approved by_voice=${result.approvedByVoice} elapsed=${System.currentTimeMillis() - requestStartMs}ms")
+        } else {
+            approvalDeduplicator.markCancelled(dedupeKey)
+            Log.i(TAG, "TIMING approval: id=$shortId event=cancelled elapsed=${System.currentTimeMillis() - requestStartMs}ms")
         }
 
         withContext(Dispatchers.Main) {

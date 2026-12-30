@@ -122,6 +122,14 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
         blockedPackagesStore = SharedPreferencesBlockedPackagesStore.create(this)
         safetyGate = SafetyGate(blockedPackagesStore)
         overlayManager = SafetyOverlayManager(this, killSwitch)
+        overlayManager.setApprovalEventCallbacks(
+            onRetryRequested = { readout ->
+                _pendingConfirmNotice.value = "RETRY_READOUT|$readout"
+            },
+            onMediaStillPlaying = { readout ->
+                _pendingConfirmNotice.value = "TAP_ONLY_MEDIA|$readout"
+            },
+        )
         pendingOverlayCallbacks?.let { overlayManager.setControlCallbacks(it) }
         actionExecutor = ActionExecutor(
             backend = this,
@@ -146,6 +154,8 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             tokenValidator = { token, freshFingerprint ->
                 overlayManager.validateApprovalToken(token, freshFingerprint)
             },
+            onApprovalCompleted = { fp -> overlayManager.markApprovalCompleted(fp) },
+            onApprovalCancelled = { fp -> overlayManager.markApprovalCancelled(fp) },
             logEvent = { message -> Log.i(TAG, message) },
         )
 
@@ -383,6 +393,52 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
 
     override fun readNotificationsJson(): ActionResult =
         NexTeraNotificationListenerService.readActiveNotificationsJson(this)
+
+    override suspend fun findFilesJson(query: String, fileType: String?): ActionResult {
+        if (!com.sarthi.app.files.PhoneFileHelper.hasAnyFileAccess(this)) {
+            return ActionResult.Error("File access needed: open NexTera > Tools > Files to grant All files access or pick a folder.")
+        }
+        val matches = com.sarthi.app.files.PhoneFileHelper.findFiles(this, query, fileType, maxAgeDays = null, limit = 8)
+        val payload = kotlinx.serialization.json.buildJsonArray {
+            for (m in matches) {
+                add(
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("id", kotlinx.serialization.json.JsonPrimitive(m.id))
+                        put("name", kotlinx.serialization.json.JsonPrimitive(m.displayName))
+                        put("type", kotlinx.serialization.json.JsonPrimitive(m.extension.uppercase(Locale.ROOT)))
+                        put("size", kotlinx.serialization.json.JsonPrimitive(m.formattedSize()))
+                    },
+                )
+            }
+        }.toString()
+        return ActionResult.Success(
+            message = "Found ${matches.size} file(s) matching \"$query\".",
+            data = payload,
+        )
+    }
+
+    override suspend fun performShareFileToApp(
+        fileName: String,
+        targetPackage: String,
+        targetLabel: String,
+        fileId: String?,
+        text: String?,
+    ): ActionResult {
+        if (!com.sarthi.app.files.PhoneFileHelper.hasAnyFileAccess(this)) {
+            return ActionResult.Error("File access needed: open NexTera > Tools > Files to grant All files access or pick a folder.")
+        }
+        val entry = com.sarthi.app.files.PhoneFileHelper.findCachedByIdOrName(fileId, fileName)
+            ?: com.sarthi.app.files.PhoneFileHelper.findFiles(this, fileName, null, null, limit = 1).firstOrNull()
+            ?: return ActionResult.Error("File \"$fileName\" not found.")
+        val (ok, msg) = com.sarthi.app.files.PhoneFileHelper.shareFileToApp(
+            context = this,
+            entry = entry,
+            targetPackage = targetPackage,
+            targetAppLabel = targetLabel,
+            text = text,
+        )
+        return if (ok) ActionResult.Success(msg) else ActionResult.Error(msg)
+    }
 
     override fun lookupFreshTarget(id: Int): TargetLookupResult {
         val ref = indexedNodes[id]
@@ -1295,6 +1351,24 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
          * Requests explicit user approval for a message (SMS / Notification Quick Reply)
          * using the exact same SafetyOverlayManager card and single-use token validation.
          */
+        fun notifyUserTurnStarted() {
+            instance?.let {
+                if (it::overlayManager.isInitialized) it.overlayManager.notifyUserTurnStarted()
+            }
+        }
+
+        fun markApprovalCompleted(fingerprint: String) {
+            instance?.let {
+                if (it::overlayManager.isInitialized) it.overlayManager.markApprovalCompleted(fingerprint)
+            }
+        }
+
+        fun markApprovalCancelled(fingerprint: String) {
+            instance?.let {
+                if (it::overlayManager.isInitialized) it.overlayManager.markApprovalCancelled(fingerprint)
+            }
+        }
+
         suspend fun requestMessageApproval(
             confirm: SafetyDecision.Confirm,
         ): Boolean {
@@ -1303,7 +1377,11 @@ class SarthiAccessibilityService : AccessibilityService(), ActionBackend {
             _pendingConfirmNotice.value = service.buildConfirmNotice(confirm)
             return try {
                 val token = service.overlayManager.requestConfirmationToken(confirm)
-                token != null && service.overlayManager.validateApprovalToken(token, confirm.fingerprint)
+                val ok = token != null && service.overlayManager.validateApprovalToken(token, confirm.fingerprint)
+                if (!ok) {
+                    service.overlayManager.markApprovalCancelled(confirm.fingerprint)
+                }
+                ok
             } finally {
                 _pendingConfirmNotice.value = null
             }

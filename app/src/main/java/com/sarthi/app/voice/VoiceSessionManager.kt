@@ -189,6 +189,29 @@ object VoiceSessionManager {
     private var lastRoutineTriggerAtMs: Long = 0L
     private var lastLiveUpdateKey: String = ""
     private var lastLiveUpdateAtMs: Long = 0L
+    private var lastTaskFailureGoal: String = ""
+    private var lastTaskFailureAtMs: Long = 0L
+    @Volatile
+    private var pendingTaskQuestion: kotlinx.coroutines.CompletableDeferred<String?>? = null
+
+    private val interruptionController = InterruptionController()
+    @Volatile
+    private var interruptionDecisionJob: Job? = null
+    @Volatile
+    private var isInterruptedPauseActive: Boolean = false
+    @Volatile
+    private var currentReplyGeneration: Long = 1L
+    @Volatile
+    private var currentReplyTurnComplete: Boolean = true
+    @Volatile
+    private var pausedReplyGeneration: Long = -1L
+    @Volatile
+    private var pausedReplyHadTurnComplete: Boolean = true
+    @Volatile
+    private var pausedReplyLastModelText: String = ""
+    @Volatile
+    private var awaitingContinueAfterDrainGen: Long = -1L
+    private val interruptionTranscriptBuffer = StringBuilder()
 
     private val fallbackKillSwitch = KillSwitchController()
     private val userTranscriptBuffer = StringBuilder()
@@ -233,12 +256,32 @@ object VoiceSessionManager {
             context = appCtx,
             onAudioChunkBase64 = { base64Chunk -> client.sendAudioChunk(base64Chunk) },
             onLevelChanged = { level, isOutput ->
-                if (!isOutput && level >= SPEECH_ENERGY_THRESHOLD) {
-                    lastVoiceEnergyAtMs = System.currentTimeMillis()
+                val now = System.currentTimeMillis()
+                if (isOutput) {
+                    interruptionController.onOutputLevel(level, now)
+                    interruptionController.onOutputStarted(now)
+                } else {
+                    if (level >= SPEECH_ENERGY_THRESHOLD) {
+                        lastVoiceEnergyAtMs = now
+                    }
+                    // Local barge-in stop (< 150 ms) with dual echo guard so NexTera's own voice
+                    // cannot self-trigger. Skip while an approval readout is actively playing.
+                    if (!isInterruptedPauseActive &&
+                        !SarthiAccessibilityService.isVoiceApprovalReadoutStillPlaying() &&
+                        interruptionController.shouldTriggerLocalBargeIn(
+                            micRms = level,
+                            isSpeaking = _uiState.value.isSpeaking,
+                            nowMs = now,
+                        )
+                    ) {
+                        audioEngine?.let { eng ->
+                            triggerInterruptionPause(trigger = "local", engine = eng, client = client)
+                        }
+                    }
                 }
                 SarthiAccessibilityService.updateVoiceAudioLevel(level)
                 _uiState.update { state ->
-                    if (isOutput) {
+                    if (isOutput && !isInterruptedPauseActive) {
                         state.copy(audioLevel = level, isSpeaking = true, isThinking = false)
                     } else if (!state.isSpeaking) {
                         state.copy(audioLevel = level)
@@ -247,7 +290,26 @@ object VoiceSessionManager {
                     }
                 }
             },
+            onPlaybackDrained = { drainedGen ->
+                if (drainedGen == awaitingContinueAfterDrainGen) {
+                    awaitingContinueAfterDrainGen = -1L
+                    val tailSnippet = pausedReplyLastModelText.takeLast(80).trim()
+                    if (tailSnippet.isNotEmpty() && !interruptionController.isHardStopped()) {
+                        Log.i(TAG, "TIMING interrupt: gen=$drainedGen action=continue_model_after_drain")
+                        client.sendTextUpdate(
+                            "[Continue smoothly] Your reply was briefly paused by background noise. Continue naturally right after: \"$tailSnippet\". Do NOT repeat what you already said.",
+                        )
+                    }
+                }
+            },
         )
+        currentReplyGeneration = engine.currentReplyGeneration()
+        currentReplyTurnComplete = true
+        isInterruptedPauseActive = false
+        pausedReplyGeneration = -1L
+        pausedReplyLastModelText = ""
+        awaitingContinueAfterDrainGen = -1L
+        interruptionTranscriptBuffer.clear()
 
         if (!engine.start()) {
             _uiState.update {
@@ -291,18 +353,28 @@ object VoiceSessionManager {
                 approvalTranscriptWasSpeakerActive = false
                 userTranscriptBuffer.clear()
                 if (!notice.isNullOrBlank()) {
-                    if (notice.startsWith("VOICE_ELIGIBLE|")) {
-                        Log.i(TAG, "Voice-eligible confirmation shown inside main bubble; Gemini Live voice will ask once")
-                        val readoutQuestion = notice.removePrefix("VOICE_ELIGIBLE|")
-                        if (!callContactPromptSentForCurrentCard) {
-                            client.sendTextUpdate("[Ask once] Speak ONLY this exact short confirmation question ONCE in your own voice, then stay completely silent and wait for the user's answer (Allow/Send/Yes/Haan/Bhej do or No/Cancel). Do NOT repeat the question and say nothing about tapping the screen: \"$readoutQuestion\"")
+                    when {
+                        notice.startsWith("RETRY_READOUT|") -> {
+                            val readoutQuestion = notice.removePrefix("RETRY_READOUT|")
+                            client.sendTextUpdate("[Ask once more] Speak ONLY this short retry once in your own voice, then stay completely silent and wait (20s): \"Sorry, I didn't catch that. $readoutQuestion\"")
                         }
-                        callContactPromptSentForCurrentCard = false
-                    } else {
-                        val clean = notice.removePrefix("TAP_ONLY|")
-                        val tapUpdate = "[Confirmation needed] $clean. This action requires a screen tap. Tell the user ONCE briefly to tap Allow or Deny on the dialog now on screen."
-                        if (shouldSendLiveUpdate(tapUpdate)) {
-                            client.sendTextUpdate(tapUpdate)
+                        notice.startsWith("TAP_ONLY_MEDIA|") -> {
+                            client.sendTextUpdate("[Tap approval required] Other media is still playing and could not be paused. Tell the user ONCE briefly to tap Allow or Deny on screen.")
+                        }
+                        notice.startsWith("VOICE_ELIGIBLE|") -> {
+                            Log.i(TAG, "Voice-eligible confirmation shown inside main bubble; Gemini Live voice will ask once")
+                            val readoutQuestion = notice.removePrefix("VOICE_ELIGIBLE|")
+                            if (!callContactPromptSentForCurrentCard) {
+                                client.sendTextUpdate("[Ask once] Speak ONLY this exact short confirmation question ONCE in your own voice, then stay completely silent and wait for the user's answer (Allow/Send/Yes/Haan/Bhej do or No/Cancel). Do NOT repeat the question and say nothing about tapping the screen: \"$readoutQuestion\"")
+                            }
+                            callContactPromptSentForCurrentCard = false
+                        }
+                        else -> {
+                            val clean = notice.removePrefix("TAP_ONLY|")
+                            val tapUpdate = "[Confirmation needed] $clean. This action requires a screen tap. Tell the user ONCE briefly to tap Allow or Deny on the dialog now on screen."
+                            if (shouldSendLiveUpdate(tapUpdate)) {
+                                client.sendTextUpdate(tapUpdate)
+                            }
                         }
                     }
                 }
@@ -331,6 +403,16 @@ object VoiceSessionManager {
                 },
                 onSubmitText = { text ->
                     touchActivity()
+                    lastTaskFailureGoal = ""
+                    SarthiAccessibilityService.notifyUserTurnStarted()
+                    val waitingQ = pendingTaskQuestion
+                    if (waitingQ != null && !waitingQ.isCompleted) {
+                        pendingTaskQuestion = null
+                        _uiState.update { it.copy(lastUserTranscript = text, isThinking = true) }
+                        waitingQ.complete(text)
+                        syncBottomBar()
+                        return@OverlayControlCallbacks
+                    }
                     val matchedRoutine = com.sarthi.app.extras.FileRoutinesStore.create(appCtx).findByTrigger(text)
                     if (matchedRoutine != null && tryMarkRoutineTriggered(com.sarthi.app.extras.FileRoutinesStore.normalizeCommand(matchedRoutine.triggerPhrase))) {
                         Log.i(TAG, "Bubble typed trigger matched routine: ${matchedRoutine.name}")
@@ -394,6 +476,8 @@ object VoiceSessionManager {
     }
 
     private fun startIdleWatcher(context: Context) {
+        pendingTaskQuestion?.complete(null)
+        pendingTaskQuestion = null
         idleWatchJob?.cancel()
         idleWatchJob = scope.launch {
             while (isActive && _uiState.value.isRunning) {
@@ -528,6 +612,8 @@ object VoiceSessionManager {
     }
 
     fun stop() {
+        pendingTaskQuestion?.complete(null)
+        pendingTaskQuestion = null
         idleWatchJob?.cancel()
         idleWatchJob = null
         stopScreenShareLoop()
@@ -542,6 +628,14 @@ object VoiceSessionManager {
         SarthiAccessibilityService.setLiveVoiceActive(false)
         confirmNoticeJob?.cancel()
         confirmNoticeJob = null
+        interruptionDecisionJob?.cancel()
+        interruptionDecisionJob = null
+        isInterruptedPauseActive = false
+        pausedReplyGeneration = -1L
+        pausedReplyLastModelText = ""
+        awaitingContinueAfterDrainGen = -1L
+        interruptionTranscriptBuffer.clear()
+        interruptionController.onOutputStopped()
         audioEngine?.stop()
         audioEngine = null
         liveClient?.stop()
@@ -576,6 +670,17 @@ object VoiceSessionManager {
         when (event) {
             is LiveServerEvent.AudioChunk -> {
                 touchActivity()
+                if (isInterruptedPauseActive) {
+                    // Buffer chunks belonging to the paused reply in case the 1.5s window resumes.
+                    engine.playPcm24kBase64(event.base64Data, pausedReplyGeneration.takeIf { it > 0L } ?: currentReplyGeneration)
+                    return
+                }
+                if (currentReplyTurnComplete) {
+                    currentReplyGeneration = engine.startNewReplyGeneration()
+                    currentReplyTurnComplete = false
+                    pausedReplyGeneration = -1L
+                    interruptionController.onOutputStarted(System.currentTimeMillis())
+                }
                 if (!turnFirstAudioLogged) {
                     turnFirstAudioLogged = true
                     val now = System.currentTimeMillis()
@@ -594,19 +699,26 @@ object VoiceSessionManager {
                 }
                 _uiState.update { it.copy(isSpeaking = true, isThinking = false) }
                 if (!wasSpeaking) syncBottomBar()
-                engine.playPcm24kBase64(event.base64Data)
+                engine.playPcm24kBase64(event.base64Data, currentReplyGeneration)
             }
 
             LiveServerEvent.Interrupted -> {
-                engine.flushPlayback()
-                _uiState.update { it.copy(isSpeaking = false, isThinking = false, audioLevel = 0f) }
-                resetTurnTiming()
-                syncBottomBar()
+                if (isInterruptedPauseActive) {
+                    Log.i(TAG, "TIMING interrupt: gen=$pausedReplyGeneration trigger=server_dedupe")
+                } else {
+                    triggerInterruptionPause(trigger = "server", engine = engine, client = client)
+                }
                 flushApprovalTranscriptBufferNow(useCapturedSpeakerState = true)
-                flushTranscriptBuffers()
             }
 
             LiveServerEvent.TurnComplete -> {
+                if (isInterruptedPauseActive) {
+                    // Reply got cut off cleanly by server right after pause; do not wipe the paused state.
+                    pausedReplyHadTurnComplete = true
+                } else {
+                    currentReplyTurnComplete = true
+                    interruptionController.onOutputStopped()
+                }
                 _uiState.update { it.copy(isSpeaking = false, isThinking = false, audioLevel = 0f) }
                 resetTurnTiming()
                 syncBottomBar()
@@ -621,11 +733,17 @@ object VoiceSessionManager {
                     // Do NOT silently drop a user's "send"/"bhej do" if TurnComplete arrives mid-debounce!
                     flushApprovalTranscriptBufferNow(useCapturedSpeakerState = true)
                 }
-                flushTranscriptBuffers()
+                if (!isInterruptedPauseActive) {
+                    flushTranscriptBuffers()
+                }
             }
 
             is LiveServerEvent.InputTranscript -> {
                 touchActivity()
+                // Clear failure cooldown only on a fresh user utterance so explicit retries run right away.
+                if (event.text.isNotBlank()) {
+                    lastTaskFailureGoal = ""
+                }
                 if (turnFirstTranscriptAtMs == 0L) {
                     val now = System.currentTimeMillis()
                     turnFirstTranscriptAtMs = now
@@ -635,6 +753,22 @@ object VoiceSessionManager {
                 }
                 userTranscriptBuffer.append(event.text)
                 val liveUserLine = userTranscriptBuffer.toString().trim()
+                if (isInterruptedPauseActive && event.text.isNotBlank()) {
+                    interruptionTranscriptBuffer.append(event.text)
+                    val heardSoFar = interruptionTranscriptBuffer.toString().trim()
+                    if (InterruptionController.isStopCommand(heardSoFar)) {
+                        interruptionDecisionJob?.cancel()
+                        interruptionDecisionJob = null
+                        isInterruptedPauseActive = false
+                        interruptionController.markHardStopped()
+                        val (newGen, dropped) = engine.flushPlayback()
+                        pausedReplyGeneration = -1L
+                        pausedReplyLastModelText = ""
+                        awaitingContinueAfterDrainGen = -1L
+                        interruptionTranscriptBuffer.clear()
+                        Log.i(TAG, "TIMING interrupt: gen=$newGen decision=HARD_STOP reason=user_stop_immediate dropped_bytes=$dropped")
+                    }
+                }
                 if (liveUserLine.isNotEmpty()) {
                     SarthiAccessibilityService.updateVoiceBottomBar(
                         visible = true,
@@ -853,7 +987,7 @@ object VoiceSessionManager {
                         val (primary, fallback) = com.sarthi.app.providers.AutoModelRouter.resolveGeminiRestModels(
                             primaryModel = rawPrimary,
                             fallbackModel = rawFallback,
-                            preferFlashForTasks = true,
+                            preferFlashForTasks = false,
                         )
                         when (val result = GeminiRestClient().searchWebGrounded(apiKey, query, primary, fallback)) {
                             is GroundedSearchResult.Success -> {
@@ -1113,6 +1247,11 @@ object VoiceSessionManager {
                                                 recipientDigits = contact.number,
                                                 caption = caption,
                                             )
+                                            if (ok) {
+                                                SarthiAccessibilityService.markApprovalCompleted(fp)
+                                            } else {
+                                                SarthiAccessibilityService.markApprovalCancelled(fp)
+                                            }
                                             client.sendTextUpdate(if (ok) "[File share ready] $msg" else "[File share error] $msg")
                                         }
                                         buildJsonObject {
@@ -1422,6 +1561,17 @@ object VoiceSessionManager {
             return@buildJsonObject
         }
 
+        val normGoal = goal.trim().lowercase().replace(Regex("""\s+"""), " ")
+        if (normGoal.isNotEmpty() &&
+            normGoal == lastTaskFailureGoal &&
+            (System.currentTimeMillis() - lastTaskFailureAtMs) < 15_000L
+        ) {
+            Log.i(TAG, "Blocked automatic start_task restart loop for same failed goal")
+            put("status", "cooldown")
+            put("message", "This exact task just failed/stopped. Do NOT call start_task again automatically. Tell the user the exact error once and wait for them to say retry.")
+            return@buildJsonObject
+        }
+
         // Form Filling starts ONLY when the user explicitly says "fill this form" / "fill the form".
         if (com.sarthi.app.formfill.FormFillTrigger.isStartCommand(goal)) {
             activeTaskJob = scope.launch {
@@ -1498,7 +1648,7 @@ object VoiceSessionManager {
         val (primary, fallback) = com.sarthi.app.providers.AutoModelRouter.resolveGeminiRestModels(
             primaryModel = rawPrimary,
             fallbackModel = rawFallback,
-            preferFlashForTasks = true,
+            preferFlashForTasks = false, // Start on faster/higher-quota flash-lite to avoid 429 bursts.
         )
 
         val killSwitch = SarthiAccessibilityService.getKillSwitchController() ?: fallbackKillSwitch
@@ -1530,8 +1680,23 @@ object VoiceSessionManager {
             latestFrameProvider = { ScreenShareStateHolder.latestFrameBase64 },
             knowledgeContext = knowledgeText,
             askUserHandler = { question ->
-                client.sendTextUpdate("[Needs user answer] $question")
-                null // Voice does not bypass on-screen input; user can answer in text mode if needed.
+                val deferred = kotlinx.coroutines.CompletableDeferred<String?>()
+                pendingTaskQuestion?.complete(null)
+                pendingTaskQuestion = deferred
+                SarthiAccessibilityService.updateVoiceBottomBar(
+                    visible = true,
+                    isScreenSharing = _uiState.value.isScreenSharing,
+                    isMuted = _uiState.value.isMuted,
+                    statusText = "Needs your answer",
+                    captionText = question,
+                    isAnimating = true,
+                )
+                client.sendTextUpdate("[Needs user answer] Ask ONLY this short question once, then stay silent until the user replies: \"$question\"")
+                try {
+                    kotlinx.coroutines.withTimeoutOrNull(90_000L) { deferred.await() }
+                } finally {
+                    if (pendingTaskQuestion === deferred) pendingTaskQuestion = null
+                }
             },
             logEvent = { Log.i(TAG, it) },
             onStateUpdate = { state ->
@@ -1540,6 +1705,24 @@ object VoiceSessionManager {
                     _latestResultCard.value = card
                 }
                 val latest = state.logs.lastOrNull()?.message
+                // Show concise live step progress inside the main bubble (never narrate each step aloud).
+                if (state.status == TaskStatus.RUNNING || state.status == TaskStatus.ASKING_USER) {
+                    val totalSubs = state.subtasks.size
+                    val stepLabel = if (totalSubs > 0) {
+                        val idx = (state.currentSubtaskIndex + 1).coerceIn(1, totalSubs)
+                        "Step $idx/$totalSubs • ${state.subtasks[idx - 1].title.take(36)}"
+                    } else {
+                        "Step ${state.currentStep}/30"
+                    }
+                    SarthiAccessibilityService.updateVoiceBottomBar(
+                        visible = _uiState.value.isRunning,
+                        isScreenSharing = _uiState.value.isScreenSharing,
+                        isMuted = _uiState.value.isMuted,
+                        statusText = stepLabel,
+                        captionText = state.pendingQuestion ?: latest?.take(120),
+                        isAnimating = true,
+                    )
+                }
                 val isTerminal = state.status == TaskStatus.DONE ||
                     state.status == TaskStatus.PAUSED ||
                     state.status == TaskStatus.STOPPED ||
@@ -1547,9 +1730,21 @@ object VoiceSessionManager {
                 if (!terminalUpdateSent) {
                     val update = when {
                         state.status == TaskStatus.DONE -> "[Task done] ${state.summary ?: "Done."} Report briefly once."
-                        state.status == TaskStatus.PAUSED -> "[Task paused] ${state.pauseReason ?: "Paused."}"
-                        state.status == TaskStatus.STOPPED -> "[Task stopped] ${state.summary ?: "Stopped."}"
-                        state.status == TaskStatus.ERROR -> "[Task error] ${state.summary ?: "Failed."}"
+                        state.status == TaskStatus.PAUSED -> {
+                            lastTaskFailureGoal = goal.trim().lowercase().replace(Regex("""\s+"""), " ")
+                            lastTaskFailureAtMs = System.currentTimeMillis()
+                            "[Task paused] ${state.pauseReason ?: "Paused."} Do NOT restart start_task automatically."
+                        }
+                        state.status == TaskStatus.STOPPED -> {
+                            lastTaskFailureGoal = goal.trim().lowercase().replace(Regex("""\s+"""), " ")
+                            lastTaskFailureAtMs = System.currentTimeMillis()
+                            "[Task stopped] ${state.summary ?: "Stopped."} Do NOT restart start_task automatically."
+                        }
+                        state.status == TaskStatus.ERROR -> {
+                            lastTaskFailureGoal = goal.trim().lowercase().replace(Regex("""\s+"""), " ")
+                            lastTaskFailureAtMs = System.currentTimeMillis()
+                            "[Task error] ${state.summary ?: "Failed."} Do NOT restart start_task automatically."
+                        }
                         latest != null && latest.startsWith("BLOCKED:") -> "[Blocked] $latest"
                         latest != null && latest.startsWith("DENIED:") -> "[Denied] $latest"
                         else -> null // Do NOT narrate intermediate steps.
@@ -1642,6 +1837,82 @@ object VoiceSessionManager {
         }
     }
 
+    private fun triggerInterruptionPause(
+        trigger: String,
+        engine: LiveAudioEngine,
+        client: LiveClient,
+    ) {
+        val snap = engine.pausePlaybackForInterruption()
+        isInterruptedPauseActive = true
+        pausedReplyGeneration = snap.generation
+        pausedReplyHadTurnComplete = currentReplyTurnComplete
+        pausedReplyLastModelText = modelTranscriptBuffer.toString().trim()
+        interruptionTranscriptBuffer.clear()
+        interruptionController.onOutputStopped()
+        _uiState.update { it.copy(isSpeaking = false, isThinking = false, audioLevel = 0f) }
+        resetTurnTiming()
+        syncBottomBar()
+
+        Log.i(
+            TAG,
+            "TIMING interrupt: gen=${snap.generation} trigger=$trigger buffered_bytes=${snap.bufferedBytes} was_cut_off=${!pausedReplyHadTurnComplete}",
+        )
+
+        interruptionDecisionJob?.cancel()
+        interruptionDecisionJob = scope.launch {
+            delay(InterruptionController.DECISION_WINDOW_MS)
+            val heard = interruptionTranscriptBuffer.toString().trim()
+            interruptionTranscriptBuffer.clear()
+            val decision = interruptionController.decideAfterWindow(
+                transcript = heard,
+                hadTurnComplete = pausedReplyHadTurnComplete,
+                hasBufferedAudio = engine.hasBufferedAudio(),
+            )
+            val gen = pausedReplyGeneration
+            isInterruptedPauseActive = false
+            Log.i(
+                TAG,
+                "TIMING interrupt: gen=$gen decision=$decision trigger=$trigger heard_len=${heard.length} buffered_bytes=${engine.hasBufferedAudio()}",
+            )
+            when (decision) {
+                InterruptionDecision.HARD_STOP -> {
+                    val (_, dropped) = engine.flushPlayback()
+                    pausedReplyGeneration = -1L
+                    pausedReplyLastModelText = ""
+                    awaitingContinueAfterDrainGen = -1L
+                    Log.i(TAG, "TIMING interrupt: gen=$gen action=discard_hard_stop dropped_bytes=$dropped")
+                }
+                InterruptionDecision.RESUME_AUDIO -> {
+                    val restored = engine.resumePausedPlayback()
+                    if (restored > 0) {
+                        if (!pausedReplyHadTurnComplete) {
+                            awaitingContinueAfterDrainGen = gen
+                        }
+                        _uiState.update { it.copy(isSpeaking = true, isThinking = false) }
+                        syncBottomBar()
+                    } else if (!pausedReplyHadTurnComplete && pausedReplyLastModelText.isNotBlank()) {
+                        val tail = pausedReplyLastModelText.takeLast(80).trim()
+                        client.sendTextUpdate(
+                            "[Continue smoothly] Resume your previous reply right after: \"$tail\". Do NOT repeat what you already said.",
+                        )
+                    }
+                }
+                InterruptionDecision.RESUME_AND_CONTINUE_MODEL -> {
+                    val tail = pausedReplyLastModelText.takeLast(80).trim()
+                    if (tail.isNotEmpty()) {
+                        client.sendTextUpdate(
+                            "[Continue smoothly] Resume your previous reply right after: \"$tail\". Do NOT repeat what you already said.",
+                        )
+                    }
+                }
+                InterruptionDecision.HOLD_QUIET -> {
+                    // Stay quiet and preserve pausedReplyGeneration + snapshot so user can say "continue".
+                    flushTranscriptBuffers()
+                }
+            }
+        }
+    }
+
     private fun flushTranscriptBuffers() {
         val userText = userTranscriptBuffer.toString().trim()
         val modelText = modelTranscriptBuffer.toString().trim()
@@ -1651,7 +1922,55 @@ object VoiceSessionManager {
         if (userText.isEmpty() && modelText.isEmpty()) return
         val ctx = appContext
         val client = liveClient
+        val engine = audioEngine
         if (ctx != null && client != null && userText.isNotEmpty() && !SarthiAccessibilityService.hasActiveVoiceApproval()) {
+            // Check explicit "stop" first: NEVER resume afterwards.
+            if (InterruptionController.isStopCommand(userText)) {
+                interruptionController.markHardStopped()
+                engine?.flushPlayback()
+                pausedReplyGeneration = -1L
+                pausedReplyLastModelText = ""
+                awaitingContinueAfterDrainGen = -1L
+            } else if (pausedReplyGeneration > 0L &&
+                !interruptionController.isHardStopped() &&
+                InterruptionController.isContinueCommand(userText) &&
+                engine != null
+            ) {
+                val gen = pausedReplyGeneration
+                val restored = engine.resumePausedPlayback()
+                Log.i(TAG, "TIMING interrupt: gen=$gen decision=user_continue restored_bytes=$restored")
+                if (restored > 0) {
+                    if (!pausedReplyHadTurnComplete) awaitingContinueAfterDrainGen = gen
+                    _uiState.update { it.copy(isSpeaking = true, isThinking = false) }
+                    syncBottomBar()
+                } else {
+                    val tail = pausedReplyLastModelText.takeLast(80).trim()
+                    if (tail.isNotEmpty()) {
+                        client.sendTextUpdate(
+                            "[Continue smoothly] Continue right after: \"$tail\". Do NOT repeat what you already said.",
+                        )
+                    }
+                }
+                return
+            } else {
+                // Fresh user turn -> allow deliberate resend of the exact same message later.
+                SarthiAccessibilityService.notifyUserTurnStarted()
+            }
+            // If an active multi-app task is paused on ask_user(), hand the user's live reply straight back
+            // so the task resumes from the exact same step!
+            val waitingQ = pendingTaskQuestion
+            if (waitingQ != null && !waitingQ.isCompleted) {
+                pendingTaskQuestion = null
+                Log.i(TAG, "Resuming TaskRunner ask_user from live voice reply (len=${userText.length})")
+                waitingQ.complete(userText)
+                _uiState.update { state ->
+                    val updated = state.transcriptLog.toMutableList()
+                    updated.add(VoiceTranscriptEntry("You", userText))
+                    state.copy(transcriptLog = updated.takeLast(MAX_TRANSCRIPT_ENTRIES), lastUserTranscript = "")
+                }
+                persistVoiceTurnsToRoom(userText, modelText)
+                return
+            }
             val matched = com.sarthi.app.extras.FileRoutinesStore.create(ctx).findByTrigger(userText)
             if (matched != null && tryMarkRoutineTriggered(com.sarthi.app.extras.FileRoutinesStore.normalizeCommand(matched.triggerPhrase))) {
                 Log.i(TAG, "Final voice speech matched routine: ${matched.name}")

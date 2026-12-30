@@ -214,18 +214,37 @@ class Phase17Test {
         assertEquals(ApprovalRejectionReason.DEVICE_LOCKED, locked.rejectedReason)
 
         for (unclear in listOf("", "maybe", "allow me to check", "what did you say", "hello there", "send to bob")) {
-            val c2 = ctrl.startChallenge(messageConfirm())
+            val c2 = ctrl.startChallenge(messageConfirm(), readoutRequired = true)
             ctrl.markReadoutFinished(c2.challengeId)
             nowMs += 1_000L
-            val res = ctrl.submitTranscript(
+            // First unclear answer -> asks ONCE more (never approves), reopens fresh 20s window after readout.
+            val first = ctrl.submitTranscript(
                 transcript = unclear,
                 source = TranscriptSource.LIVE_MIC,
                 isDeviceLocked = false,
                 isSpeakerPlaying = false,
             )
-            assertFalse("Expected non-approval for '$unclear'", res.approved)
-            assertEquals(ApprovalRejectionReason.UNCLEAR_SPEECH, res.rejectedReason)
-            // Unclear speech MUST cancel the active challenge immediately.
+            assertFalse("Expected non-approval on 1st unclear '$unclear'", first.approved)
+            assertEquals(ApprovalRejectionReason.UNCLEAR_SPEECH, first.rejectedReason)
+            assertTrue("Expected retryRequested=true on 1st unclear '$unclear'", first.retryRequested)
+            assertNotNull(ctrl.activeChallenge())
+
+            // Simulate retry readout finishing -> fresh 20s window.
+            ctrl.markReadoutFinished(c2.challengeId)
+            val reopenedExpiry = ctrl.activeChallenge()!!.expiresAtMs
+            assertEquals(nowMs + VoiceApprovalController.VOICE_CONFIRM_TIMEOUT_MS, reopenedExpiry)
+            nowMs += 1_000L
+
+            // Second unclear answer -> cancels immediately!
+            val second = ctrl.submitTranscript(
+                transcript = unclear,
+                source = TranscriptSource.LIVE_MIC,
+                isDeviceLocked = false,
+                isSpeakerPlaying = false,
+            )
+            assertFalse("Expected non-approval on 2nd unclear '$unclear'", second.approved)
+            assertEquals(ApprovalRejectionReason.UNCLEAR_SPEECH, second.rejectedReason)
+            assertFalse("Expected retryRequested=false on 2nd unclear '$unclear'", second.retryRequested)
             assertNull(ctrl.activeChallenge())
         }
     }

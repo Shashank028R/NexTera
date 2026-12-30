@@ -38,6 +38,8 @@ object ToolDeclarations {
         "open_settings",
         "web_search",
         "call_contact",
+        "find_files",
+        "share_file_to_app",
         "wait",
         "ask_user",
         "done",
@@ -179,6 +181,30 @@ object ToolDeclarations {
                     )
                     add(
                         tool(
+                            name = "find_files",
+                            description = "Search local phone files (PDF/DOCX/TXT/images) by metadata ONLY (no bytes read). Returns matching file ids, names, types, and sizes.",
+                            properties = mapOf(
+                                "query" to stringProp("Filename keyword (e.g., resume, invoice, dummy)."),
+                                "file_type" to stringProp("Optional filter: pdf, docx, txt, image."),
+                            ),
+                            required = listOf("query"),
+                        ),
+                    )
+                    add(
+                        tool(
+                            name = "share_file_to_app",
+                            description = "Share a found local file directly into ANY installed app via Android ACTION_SEND intent (works for ChatGPT, Claude, Gmail, Drive, WhatsApp, etc.). Requires explicit user approval showing file name, size, and target app. Use when attaching via UI picker fails or as a faster direct path, then continue verifying upload, typing the prompt, confirming before Send, and verifying sent.",
+                            properties = mapOf(
+                                "file_id" to stringProp("Exact file id returned by find_files."),
+                                "file_name" to stringProp("Exact file display name returned by find_files."),
+                                "app_name" to stringProp("Target installed app display name (e.g., ChatGPT, Gmail, Claude)."),
+                                "text" to stringProp("Optional prompt/caption text to prefill alongside the file."),
+                            ),
+                            required = listOf("file_name", "app_name"),
+                        ),
+                    )
+                    add(
+                        tool(
                             name = "wait",
                             description = "Wait briefly for an app or screen transition to settle (max 10000 ms).",
                             properties = mapOf("ms" to intProp("Milliseconds to wait (0..10000).")),
@@ -247,6 +273,19 @@ object ToolDeclarations {
         "web_search" -> args.stringArg("query")?.trim()?.takeIf { it.isNotEmpty() }?.let { AgentAction.WebSearch(it) }
         "call_contact" -> args.stringArg("target")?.trim()?.takeIf { it.isNotEmpty() }?.let {
             AgentAction.CallContact(it, speakerphone = args["speakerphone"]?.jsonPrimitive?.booleanOrNull == true)
+        }
+        "find_files" -> args.stringArg("query")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            AgentAction.FindFiles(it, fileType = args.stringArg("file_type")?.trim()?.takeIf { t -> t.isNotEmpty() })
+        }
+        "share_file_to_app" -> {
+            val fileName = args.stringArg("file_name")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val appName = args.stringArg("app_name")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            AgentAction.ShareFileToApp(
+                fileName = fileName,
+                appName = appName,
+                fileId = args.stringArg("file_id")?.trim()?.takeIf { it.isNotEmpty() },
+                text = args.stringArg("text")?.trim()?.takeIf { it.isNotEmpty() },
+            )
         }
         "wait" -> AgentAction.Wait((args.longArg("ms") ?: 1000L).coerceIn(0L, 10_000L))
         "ask_user" -> args.stringArg("question")?.trim()?.takeIf { it.isNotEmpty() }?.let { AgentAction.AskUser(it) }

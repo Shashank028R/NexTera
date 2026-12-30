@@ -73,6 +73,11 @@ object SafetyDefaults {
         "com.yahoo.mobile.client.android.mail",
         "ch.protonmail.android",
         "com.fsck.k9",
+        // AI chat apps (strictly enables inline voice approval for Send + marks them sensitive)
+        "com.openai.chatgpt",
+        "com.anthropic.claude",
+        "com.google.android.apps.bard",
+        "ai.perplexity.app.android",
     )
 
     val SENSITIVE_APP_PACKAGES: Set<String> = MESSAGING_AND_EMAIL_PACKAGES + setOf(
