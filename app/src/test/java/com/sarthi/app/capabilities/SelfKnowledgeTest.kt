@@ -83,5 +83,14 @@ class SelfKnowledgeTest {
     fun openAppPageToolIsDeclaredInLiveProtocol() {
         assertTrue(com.sarthi.app.gemini.LiveProtocol.liveToolNames.contains("open_app_page"))
         assertNotNull(NexTeraCapabilities.canonicalScreenName("pdf_editor"))
+        assertEquals("VIDEO_GENERATION", NexTeraCapabilities.canonicalScreenName("video generation"))
+    }
+
+    @Test
+    fun videoGenerationIsMarkedNotAvailableYet() {
+        val video = NexTeraCapabilities.all.firstOrNull { it.id == "video_generation" }
+        assertNotNull(video)
+        assertTrue(video!!.limits.contains("Not available yet", ignoreCase = true))
+        assertTrue(video.whatItDoes.contains("coming soon", ignoreCase = true))
     }
 }

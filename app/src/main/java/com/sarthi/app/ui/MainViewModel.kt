@@ -37,6 +37,7 @@ enum class SarthiScreen {
     IMAGES,
     VOICE_STUDIO,
     PDF_EDITOR,
+    VIDEO_GENERATION,
     ROUTINES,
     REMINDERS,
     EXTRAS,
@@ -161,6 +162,10 @@ class MainViewModel(
 
     fun openPdfEditor() {
         _uiState.update { it.copy(currentScreen = SarthiScreen.PDF_EDITOR) }
+    }
+
+    fun openVideoGeneration() {
+        _uiState.update { it.copy(currentScreen = SarthiScreen.VIDEO_GENERATION) }
     }
 
     fun openRoutines() {

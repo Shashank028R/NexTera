@@ -703,6 +703,7 @@ class MainActivity : ComponentActivity() {
                         SarthiScreen.IMAGES,
                         SarthiScreen.VOICE_STUDIO,
                         SarthiScreen.PDF_EDITOR,
+                        SarthiScreen.VIDEO_GENERATION,
                         SarthiScreen.ROUTINES,
                         SarthiScreen.REMINDERS,
                         SarthiScreen.EXTRAS,
@@ -865,6 +866,7 @@ class MainActivity : ComponentActivity() {
                             onOpenImages = viewModel::openImages,
                             onOpenVoiceStudio = viewModel::openVoiceStudio,
                             onOpenPdfEditor = viewModel::openPdfEditor,
+                            onOpenVideoGeneration = viewModel::openVideoGeneration,
                             onOpenRoutines = viewModel::openRoutines,
                             onOpenReminders = viewModel::openReminders,
                             onOpenHistory = viewModel::openHistory,
@@ -891,6 +893,13 @@ class MainActivity : ComponentActivity() {
                     SarthiScreen.PDF_EDITOR -> {
                         com.sarthi.app.pdfeditor.PdfEditorScreen(
                             viewModel = pdfEditorViewModel,
+                            contentPadding = navBottomPadding,
+                            onBack = viewModel::openTools,
+                        )
+                    }
+
+                    SarthiScreen.VIDEO_GENERATION -> {
+                        com.sarthi.app.ui.VideoGenerationScreen(
                             contentPadding = navBottomPadding,
                             onBack = viewModel::openTools,
                         )

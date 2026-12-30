@@ -177,6 +177,14 @@ object NexTeraCapabilities {
             screenName = "VOICE_STUDIO",
         ),
         CapabilityEntry(
+            id = "video_generation",
+            name = "Video Generation",
+            whatItDoes = "Coming soon placeholder screen (not available yet).",
+            limits = "Not available yet. No video generation API, network call, or extra permission is included.",
+            howToOpen = "Tools → Create → Video Generation.",
+            screenName = "VIDEO_GENERATION",
+        ),
+        CapabilityEntry(
             id = "routines",
             name = "Routines & Notification Summary",
             whatItDoes = "Saves exact whole-command triggers that launch reusable tasks (with edit/delete/run).",
@@ -287,6 +295,7 @@ object NexTeraCapabilities {
             "images", "image_generator", "image" -> "IMAGES"
             "voice_studio", "voicestudio", "tts", "audio_studio" -> "VOICE_STUDIO"
             "pdf_editor", "pdf", "pdfeditor" -> "PDF_EDITOR"
+            "video_generation", "video", "video_gen" -> "VIDEO_GENERATION"
             "routines", "routine" -> "ROUTINES"
             "reminders", "reminder" -> "REMINDERS"
             "extras" -> "EXTRAS"
@@ -365,6 +374,7 @@ object NexTeraCapabilities {
                 "pdf_editor" -> true to "Ready on-device (AI rebuild requires Gemini key + consent)"
                 "research", "voice_studio" -> hasGeminiKey to if (hasGeminiKey) "Ready" else "Add Gemini API key in Settings"
                 "images" -> hasImageProvider to if (hasImageProvider) "Ready" else "Add Cloudflare or Gemini key in Settings"
+                "video_generation" -> false to "Not available yet — coming soon"
                 "history_recall" -> historyOn to if (historyOn) "Enabled" else "Turned off in Settings"
                 else -> true to "Ready"
             }

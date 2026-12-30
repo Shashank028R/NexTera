@@ -29,6 +29,7 @@ fun ToolsScreen(
     onOpenImages: () -> Unit,
     onOpenVoiceStudio: () -> Unit = {},
     onOpenPdfEditor: () -> Unit = {},
+    onOpenVideoGeneration: () -> Unit = {},
     onOpenRoutines: () -> Unit,
     onOpenReminders: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -87,6 +88,12 @@ fun ToolsScreen(
             title = "PDF Editor",
             subtitle = "Merge, split, rotate, annotate, fill forms, sign & redact locally",
             onClick = onOpenPdfEditor,
+        )
+        ToolRowCard(
+            iconRes = R.drawable.ic_line_play,
+            title = "Video Generation",
+            subtitle = "This feature is coming soon",
+            onClick = onOpenVideoGeneration,
         )
 
         SectionHeaderText("Automate")

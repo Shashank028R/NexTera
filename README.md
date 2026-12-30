@@ -1,94 +1,112 @@
 <div align="center">
 
-# NexTera
+<img src="docs/nextera-banner.svg" alt="NexTera — Android AI Voice Agent" width="100%" />
 
-**Privacy-first, full-duplex Android voice agent & multi-app automation assistant.**
+<br />
 
-Talk naturally over Gemini Live, automate real Android tasks through a deterministic safety gate, search and edit local PDFs/files, generate images and speech, and keep full control with voice/tap approvals and an instant `STOP` kill switch.
+<img src="docs/nextera-logo.svg" alt="NexTera App Logo" width="76" />
 
-![Platform](https://img.shields.io/badge/Android-14%2B%20(API%2034%E2%80%9336)-000000?style=flat-square&logo=android&logoColor=white)
-![Language](https://img.shields.io/badge/Kotlin-2.1.0-000000?style=flat-square&logo=kotlin&logoColor=white)
-![UI](https://img.shields.io/badge/Jetpack%20Compose-Material%203-000000?style=flat-square&logo=jetpackcompose&logoColor=white)
-![Version](https://img.shields.io/badge/Version-0.1.0-222222?style=flat-square)
+<br /><br />
+
+<!-- App & Language Logos (Colorful Shields) -->
+![Android](https://img.shields.io/badge/Android%2014%2B-3DDC84?style=for-the-badge&logo=android&logoColor=000000)
+![Kotlin](https://img.shields.io/badge/Kotlin%202.1-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
+![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)
+![Material 3](https://img.shields.io/badge/Material%203-757575?style=for-the-badge&logo=materialdesign&logoColor=white)
+![Gradle](https://img.shields.io/badge/Gradle%208.11-02303A?style=for-the-badge&logo=gradle&logoColor=white)
+![Room](https://img.shields.io/badge/Room%20SQLite-003B57?style=for-the-badge&logo=sqlite&logoColor=white)
+![OkHttp](https://img.shields.io/badge/OkHttp%204.12-000000?style=for-the-badge&logo=square&logoColor=white)
+
+![Google Gemini](https://img.shields.io/badge/Google%20Gemini%20Live-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white)
+![OpenAI](https://img.shields.io/badge/OpenAI%20(Optional)-412991?style=for-the-badge&logo=openai&logoColor=white)
+![Cloudflare](https://img.shields.io/badge/Cloudflare%20Workers%20AI-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)
+![Version](https://img.shields.io/badge/Release-v0.1.0-0EA5E9?style=for-the-badge)
 
 </div>
 
 ---
 
-## Highlights
+## Feature Tiles
 
-- **Real-time Full-Duplex Voice** — Bidirectional audio over Gemini Live WebSocket (`16 kHz` mic in / `24 kHz` speaker out) with hardware Acoustic Echo Cancellation, non-blocking queued playback, instant local barge-in interruption, and a `1.5 s` false-interruption resume window.
-- **Auto-start Voice Toggle** — Choose in **Settings → Voice** whether Live Voice activates automatically when you open NexTera (only when unlocked, API key saved, and mic permitted) or waits until you tap **Start Voice**.
-- **Deterministic Safety Gate** — Enforced in Kotlin code before every action executes: blocks banking/UPI/password-manager apps, credential fields, and payments; requires explicit approval for calls, messages, file shares, deletes, resets, and permissions; keeps `STOP` reachable at all times.
-- **End-to-End Multi-App Workflows** — Plans and verifies tasks across apps (e.g., find a local file → attach/share to an app → wait for upload → type prompt → ask final approval → send → verify). Never treats `"Opened <app>"` as completion.
-- **Floating Frosted Orb & Unified Bubble** — Draggable monochrome orb that morphs smoothly into a single surface for Voice, Chat, Files, Screen Share, Research, and inline Call/Message approvals — collapsing back into the orb on outside tap without cancelling running tasks.
-- **On-Device Tools Suite** — Fast local actions, local PDF editor with true pixel-level redaction, local form filling (profile values never leave your device), consent-gated file summaries, Voice Studio (TTS), Image Generation, Deep Web Research, Routines, Reminders, and History Recall.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="https://img.shields.io/badge/VOICE-FULL--DUPLEX-2563EB?style=flat-square&logo=googleassistant&logoColor=white" /><br />
+      <b>Live Voice &amp; Smart Interruption</b><br />
+      Real-time <code>16 kHz</code> mic in / <code>24 kHz</code> queued non-blocking audio out via Gemini Live with hardware AEC, echo-guarded local barge-in, <code>1.5 s</code> false-interruption resume, hard <code>STOP</code>, and <b>Auto-start voice on open</b> toggle in Settings.
+    </td>
+    <td width="50%" valign="top">
+      <img src="https://img.shields.io/badge/SAFETY-DETERMINISTIC%20GATE-DC2626?style=flat-square&logo=shieldsdotio&logoColor=white" /><br />
+      <b>Safety Gate, Sign-In &amp; Approvals</b><br />
+      Blocks banking, UPI, password managers, payments, OTPs, PINs &amp; 2-step verification. Google Sign-In shows site, real domain &amp; account (tap-only for extra scopes; suspicious domains blocked). Natural voice approvals (<i>"yes send it"</i>, <i>"haan bhej do na"</i>, <i>"go ahead"</i>) with audio-focus pause &amp; single-use deduplication.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="https://img.shields.io/badge/AUTOMATION-MULTI--APP%20AGENT-7C3AED?style=flat-square&logo=android&logoColor=white" /><br />
+      <b>End-to-End Workflows &amp; Fast Actions</b><br />
+      Completes multi-app tasks (find file → attach/share → type prompt → approve → send → verify). Zero-planner Fast Actions for alarms, timers, torch, volume, media, brightness, DND, SMS, quick replies, WhatsApp &amp; Instagram links.
+    </td>
+    <td width="50%" valign="top">
+      <img src="https://img.shields.io/badge/VISION-SCREEN%20SHARE-0D9488?style=flat-square&logo=googlelens&logoColor=white" /><br />
+      <b>1024 px Screen Share &amp; Protection</b><br />
+      Crisp <code>1024 px</code> frames (<code>JPEG Q=70</code>) with a <code>16×16</code> change grid, early rate-limit skip, delayed flush for a change followed by a still screen, fresh frame on screen questions, and pre-send blocked-app/password checks discarding pending frames.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="https://img.shields.io/badge/DOCUMENTS-PDF%20STUDIO-EA580C?style=flat-square&logo=adobeacrobatreader&logoColor=white" /><br />
+      <b>Create &amp; Edit PDFs (Multi-Page + Hindi)</b><br />
+      <b>Create PDF</b> from a prompt or pasted content (consent → sanitized HTML → local WebView PDF) with <code>Noto Sans Devanagari</code> Hindi fonts, HarfBuzz Unicode add/replace, bracket/paren-safe escaping, merge/split/rotate, forms, signatures &amp; true pixel-level redaction.
+    </td>
+    <td width="50%" valign="top">
+      <img src="https://img.shields.io/badge/CREATE-MEDIA%20%26%20VOICE-DB2777?style=flat-square&logo=cloudflare&logoColor=white" /><br />
+      <b>Images, Voice Studio &amp; Research</b><br />
+      Shared Cloudflare Workers AI / Gemini Nano Banana image generation (Save to Gallery on tap only), Gemini 3.8 prebuilt-voice TTS → WAV Studio (no cloning), Deep Web Research with citations &amp; <code>.md</code>/<code>.pdf</code> export.<br />
+      <sub><img src="https://img.shields.io/badge/VIDEO%20GENERATION-COMING%20SOON-475569?style=flat-square" /> Placeholder screen only — no API or permissions yet.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="https://img.shields.io/badge/FILES-LOCAL%20%26%20PRIVATE-059669?style=flat-square&logo=files&logoColor=white" /><br />
+      <b>Files, Forms &amp; History Recall</b><br />
+      Metadata-only local file search, direct open, WhatsApp/app sharing, consent-gated cited summaries, local-only form filling (profile never sent to AI, never submits), exact-trigger Routines, Reminders, and read-only History Recall.
+    </td>
+    <td width="50%" valign="top">
+      <img src="https://img.shields.io/badge/SYSTEM-ASSISTANT%20%26%20TILE-334155?style=flat-square&logo=googlechrome&logoColor=white" /><br />
+      <b>Default Assistant, Orb &amp; Tile</b><br />
+      Selectable as Android's default digital assistant (<code>VoiceInteractionService</code>, no wake word), monochrome frosted floating orb/bubble (Voice, Chat, Files, Screen Share, Research, approvals), and one-tap Quick Settings tile.
+    </td>
+  </tr>
+</table>
 
 ---
 
-## Features
+## Languages, Frameworks & AI Stack
 
-### Voice & System Integration
-| Feature | What it does |
+<div align="center">
+
+| Category | Logos & Versions |
 | --- | --- |
-| **Live Voice (`gemini-3.8-live`)** | Real-time voice conversations in English, Hindi, or Hinglish with session resumption, proactive `GoAway` reconnects, and idle timeout. |
-| **Smart Interruption & Resume** | Dedicated playback queue thread (`WRITE_NON_BLOCKING`) with reply generation IDs to drop late chunks, dual echo-guarded local barge-in, `1.5 s` pause window to resume after noise (or continue cut-off replies without repeating), `"continue"` support when unsure, and hard `"stop"` that never resumes. |
-| **Audio-Focus-Safe Approvals** | Requests transient exclusive audio focus before voice-eligible approval readouts to pause background media; falls back to tap-only approval if media won't pause, then releases focus. |
-| **Single-Use Request Deduplication** | Deterministic short SHA-256 request IDs suppress duplicate/retried approvals for pending, running, or same-turn completed actions while allowing deliberate resends in later turns. One unclear reply asks once more with a fresh `20 s` window, then cancels. |
-| **Default Digital Assistant** | Implements `VoiceInteractionService`, `VoiceInteractionSessionService`, `RecognitionService`, and `ACTION_ASSIST`. No wake word; mic stays off until invoked. Requires unlock on the lock screen. |
-| **Quick Settings Tile** | One-tap monochrome tile (`Off` / `Connecting` / `On`) to start or stop Live Voice from anywhere. |
-| **Screen Share & Vision** | Live `MediaProjection` streaming and on-demand screenshots to guide you or visually locate/highlight controls. |
+| **Core** | ![Kotlin](https://img.shields.io/badge/Kotlin-2.1.0-7F52FF?style=flat-square&logo=kotlin&logoColor=white) ![Java](https://img.shields.io/badge/Java-17-ED8B00?style=flat-square&logo=openjdk&logoColor=white) ![Android](https://img.shields.io/badge/Android-API%2034--36-3DDC84?style=flat-square&logo=android&logoColor=000000) ![Gradle](https://img.shields.io/badge/AGP-8.8.1-02303A?style=flat-square&logo=gradle&logoColor=white) |
+| **UI & State** | ![Jetpack Compose](https://img.shields.io/badge/Compose%20BOM-2024.12.01-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white) ![Material 3](https://img.shields.io/badge/Material%203-Design-757575?style=flat-square&logo=materialdesign&logoColor=white) ![Coroutines](https://img.shields.io/badge/Coroutines-1.9.0-7F52FF?style=flat-square&logo=kotlin&logoColor=white) ![Lifecycle](https://img.shields.io/badge/Lifecycle%20VM-2.8.7-3DDC84?style=flat-square&logo=android&logoColor=000000) |
+| **Data & Net** | ![OkHttp](https://img.shields.io/badge/OkHttp-4.12.0-000000?style=flat-square&logo=square&logoColor=white) ![Room](https://img.shields.io/badge/Room-2.6.1-003B57?style=flat-square&logo=sqlite&logoColor=white) ![Serialization](https://img.shields.io/badge/Kotlinx%20JSON-1.6.3-7F52FF?style=flat-square&logo=kotlin&logoColor=white) ![PDFBox](https://img.shields.io/badge/PDFBox%20Android-2.0.27.0-EA580C?style=flat-square&logo=adobeacrobatreader&logoColor=white) |
+| **AI Providers** | ![Gemini](https://img.shields.io/badge/Gemini%20Live%20%7C%20Flash%20%7C%20TTS-8E75B2?style=flat-square&logo=googlegemini&logoColor=white) ![OpenAI](https://img.shields.io/badge/OpenAI%20(Optional)-412991?style=flat-square&logo=openai&logoColor=white) ![Cloudflare](https://img.shields.io/badge/Cloudflare%20Images-F38020?style=flat-square&logo=cloudflare&logoColor=white) |
+| **Testing** | ![JUnit](https://img.shields.io/badge/JUnit-4.13.2-25A162?style=flat-square&logo=junit5&logoColor=white) ![MockWebServer](https://img.shields.io/badge/MockWebServer-4.12.0-000000?style=flat-square&logo=square&logoColor=white) ![KSP](https://img.shields.io/badge/KSP-2.1.0--1.0.29-7F52FF?style=flat-square&logo=kotlin&logoColor=white) |
 
-### Phone Automation & Fast Actions
-- **Fast Actions Layer (zero planner calls)** — Direct Android APIs & intents for alarms, timers, flashlight/torch, volume, media controls, brightness, Do Not Disturb, Wi-Fi/Bluetooth panels, SMS composer, notification quick replies, WhatsApp deep links, and Instagram DM links.
-- **Multi-Step Accessibility Agent** — Reads structured screen nodes, taps, types, scrolls, highlights settings without tapping, and recovers through wait → scroll → back → direct share intent → screenshot → replan.
-- **Smart Request Refining** — Local rules detect ambiguous commands, resolve existing chats (WhatsApp/Instagram/others) including close spellings, ask one short clarifying question, and optionally save local chat aliases.
-- **WhatsApp Group & Contact Matching** — Skips avatar `ImageView` nodes so taps hit the chat title/row instead of profile photos.
-- **Direct Calling** — Resolves contacts locally and dials (with optional speakerphone flag) after explicit single-use Allow/Deny approval.
-- **Notifications Reader & Quick Reply** — Reads non-protected notifications, opens matching notification `contentIntent`s, and supports `RemoteInput` replies. Banking/UPI/password apps and OTP/PIN messages are filtered out automatically.
-
-### Productivity, Files & Media
-- **Local File Search, Open, Share & Summaries** — Metadata-only search across PDF, DOCX, TXT, and images; direct viewer launch; generic `ACTION_SEND` sharing via `FileProvider` with approval; consent-gated cited summaries (`[filename | Page N]`) with temp files wiped immediately in `finally`.
-- **On-Device PDF Editor** — Merge, split, delete/reorder/rotate pages, add text, highlight, fill AcroForm fields, insert signatures, visual text replacement, true pixel-level redaction (strips metadata), and optional consent-gated **Rebuild with AI**. Never overwrites originals.
-- **Safe Form Filling** — Triggered only when you say `"fill this form"`. Reads visible fields, matches locally against your encrypted profile and opt-in saved answers (never sent to AI), verifies entries (text, dropdown, date, radio), checks attachment type/size limits, blocks passwords/OTPs/PINs/CVV/cards, leaves consent checkboxes to you, and never presses Submit/Apply/Pay.
-- **Voice Studio (TTS)** — Converts scripts into playable & downloadable WAV files using Gemini prebuilt voices (`gemini-3.8-flash-tts`, fallback `gemini-3.8-flash-lite-tts`) with sentence-end splitting, progress, cancel, retry-failed-only, and cached previews. No voice cloning.
-- **Image Generation** — Shared client, settings, and quota counter powering both **Tools → Create → Images** and inline **Chat** generation/editing via Cloudflare Workers AI or Gemini Nano Banana. Saves to Gallery only when you tap **Save to Gallery**.
-- **Deep Web Research** — Read-only multi-site research with Google Search grounding, clickable source citations, and `.md` / `.pdf` export (falls back to Chrome search when unavailable on free tier).
-- **Routines & Reminders** — Exact whole-command trigger matching for reusable routines (edit/delete/run) plus local scheduled notification reminders.
-- **History Recall & Custom Instructions** — Read-only local search (`search_history`) over past chats, voice transcripts, and task history (passwords/OTPs excluded; toggle off or clear anytime), plus user-only custom instructions that can never override the safety gate.
-
-### Model Routing & Providers
-- **Auto Model Selection** — Simple commands run locally with zero model call; light queries use `gemini-3.5-flash-lite`; complex/planning tasks use `gemini-3.8-flash`; voice stays on `gemini-3.8-live`.
-- **Multi-Provider Key Manager** — Supports Gemini (required), OpenAI (optional), and Cloudflare Workers AI (optional image generation), with explicit confirmation before switching to a paid provider and a live quota/request counter on Home.
+</div>
 
 ---
 
 ## Safety & Privacy Architecture
 
-NexTera enforces its safety guarantees **deterministically in code** — prompts, web pages, files, notifications, and screen content are treated strictly as untrusted data and can never bypass these rules:
+NexTera enforces safety **deterministically in Kotlin code** — prompts, web pages, files, notifications, and screen content are always treated as untrusted data:
 
-- **Hard-blocked apps & fields:** Banking, UPI, brokerage, password managers, authenticator apps, PIN/OTP/password fields, custom numeric PIN keypads, and payment/purchase buttons (`Pay`, `Buy`, `UPI`, prices).
-- **Tap-only approval:** Delete, uninstall, reset, sign-out, permission grants, security/privacy settings, and local file content extraction (per file, per task).
-- **Voice-or-tap approval:** Calls, messages, and file sharing — accepted only from the live microphone *after* the full readout completes, while unlocked, with single-use fingerprint-bound tokens and `20 s` expiry.
-- **Protected local data:** API keys and optional profile details are stored with Android Keystore encryption, excluded from backups (`allowBackup="false"`), and profile values are never added to AI prompts, logs, or network calls.
-- **First-launch transparency:** Animated orb intro → mandatory Privacy Policy acceptance → Setup Guide. Temp extracted files and temp TTS audio are wiped on exit and app restart.
-- **Content-free telemetry logs:** Timing logs record only short SHA-256 IDs, durations, byte counts, and states — never phone numbers, names, messages, transcripts, or keys.
-
----
-
-## Tech Stack
-
-| Layer | Technologies & Versions |
-| --- | --- |
-| **Language & Build** | Kotlin `2.1.0`, Android Gradle Plugin `8.8.1`, KSP `2.1.0-1.0.29`, Java 17, R8 minification & resource shrinking |
-| **Target Platform** | Android 14+ (`minSdk = 34`, `compileSdk = 36`, `targetSdk = 36`) |
-| **UI & Design** | Jetpack Compose (BOM `2024.12.01`), Material 3, edge-to-edge monochrome black-and-white theme, custom animated particle background, glossy `FluidOrbView`, `VoiceWaveformView`, reduced-motion support |
-| **State & Concurrency** | AndroidX Lifecycle / ViewModel (`2.8.7`), Activity Compose (`1.9.3`), Kotlin Coroutines (`1.9.0`), `StateFlow` / `SharedFlow` |
-| **Networking & Serialization** | OkHttp `4.12.0` (WebSocket + REST), Kotlinx Serialization JSON `1.6.3` |
-| **Local Storage** | Room `2.6.1` (chat/history DB), Android Keystore encryption, `SharedPreferences`, app-private ephemeral temp stores |
-| **Documents & Audio** | `pdfbox-android` `2.0.27.0` (on-device PDF editing/redaction), `AudioRecord` (`16 kHz` PCM + AEC/NS), `AudioTrack` (`24 kHz` non-blocking queued playback), `AudioFocusRequest`, WAV encoder |
-| **Android System Services** | `AccessibilityService`, `VoiceInteractionService`, `VoiceInteractionSessionService`, `RecognitionService`, `TileService`, `NotificationListenerService`, `MediaProjection`, `FileProvider`, `ForegroundService` (`microphone` & `mediaProjection`) |
-| **Testing** | JUnit `4.13.2`, `kotlinx-coroutines-test` `1.9.0`, OkHttp `MockWebServer` `4.12.0` |
+- **Hard-blocked:** Banking, UPI, brokerage, password managers, authenticator apps, password/OTP/PIN/recovery-code fields, numeric PIN keypads, 2-step verification prompts, payments/prices, and suspicious sign-in domains.
+- **Tap-only approval:** Delete, uninstall, reset, sign-out, permission grants, security/privacy settings, local file content extraction (per file, per task), and OAuth consent screens requesting extra scopes (`Gmail`, `Drive`, `Contacts`, `Calendar`, etc.).
+- **Voice-or-tap approval:** Calls, messages, file sharing, and basic Google Sign-In — live microphone only after readout, with transient audio focus to pause other media (tap-only fallback if media won't pause), single-use canonical deduplication keys, natural phrase parsing rejecting objections/conditions/questions, one retry on unclear speech, and `20 s` expiry.
+- **Encrypted local data:** API keys and optional profile details use Android Keystore `AES-256-GCM`, excluded from backups (`allowBackup="false"`), and profile values are never sent to AI prompts, logs, or network calls.
+- **Content-free timing logs:** Logcat timing entries record only short SHA-256 IDs, durations, byte counts, and states — never phone numbers, names, messages, transcripts, or keys.
 
 ---
 
@@ -109,15 +127,15 @@ app/src/main/java/com/sarthi/app/
 ├── history/         # Read-only local History Recall search & preferences
 ├── notifications/   # NotificationListenerService & safe contentIntent opener
 ├── onboarding/      # Orb intro, Privacy Policy gate & Setup Guide
-├── pdf/             # On-device PDF editor, AcroForm filler, signature & true redaction
+├── pdfeditor/       # Create PDF (HTML→PDF, Hindi fonts), ViewModel, HarfBuzz text & true redaction
 ├── profile/         # Keystore-encrypted optional local profile (isolated from AI/network)
 ├── providers/       # AutoModelRouter, Gemini/OpenAI/Cloudflare provider & key manager
 ├── research/        # Grounded multi-question web research & .md/.pdf export
-├── safety/          # SafetyGate, VoiceApprovalController, ApprovalDeduplicator, SafetyOverlayManager
+├── safety/          # SafetyGate, SignInPolicy, VoiceApprovalController, ApprovalDeduplicator, Overlay
 ├── tts/             # Voice Studio TTS client, sentence splitter & WAV audio helper
-├── ui/              # Home, Live Voice, Tools, Images, History, Settings & visual components
+├── ui/              # Home, Live Voice, Tools, Images, Video (coming soon), History & Settings
 └── voice/           # VoiceSessionManager, LiveAudioEngine, PlaybackQueueBuffer, InterruptionController,
-                     # VoiceInteractionService, TileService, ScreenShareService & VoicePreferences
+                     # ScreenShareService, FrameChangeGate, VoiceInteractionService, TileService & Prefs
 ```
 
 ---
@@ -125,20 +143,20 @@ app/src/main/java/com/sarthi/app/
 ## Getting Started
 
 ### Prerequisites
-- Android Studio (with JDK 17, Android SDK 36, and `platform-tools` / `adb`)
-- An **Android 14+ (API 34+)** device (USB debugging enabled)
-- A **Gemini API key** from Google AI Studio (required) — entered inside the app, never committed to code
-- Optional: **OpenAI API key** and/or **Cloudflare Workers AI** credentials (for image generation)
+- Android Studio (JDK 17, Android SDK 36, `platform-tools` / `adb`)
+- An **Android 14+ (API 34+)** device with USB debugging enabled
+- A **Gemini API key** from Google AI Studio (required) — typed inside the app, never committed to code
+- Optional: **OpenAI API key** and/or **Cloudflare Workers AI** credentials
 
 ### Build, Test & Install
 ```bash
-# Run JVM unit tests (208+ tests)
+# Run JVM unit tests (219+ tests)
 ./gradlew testDebugUnitTest --no-daemon
 
 # Build debug APK
 ./gradlew assembleDebug --no-daemon
 
-# Build release APK (R8 minified; signs automatically when keystore.properties or NEXTERA_* env vars exist)
+# Build release APK (R8 minified; auto-signs if keystore.properties or NEXTERA_* env vars exist)
 ./gradlew assembleRelease --no-daemon
 
 # Install on connected phone
@@ -159,14 +177,10 @@ Or provide `NEXTERA_STORE_FILE`, `NEXTERA_STORE_PASSWORD`, `NEXTERA_KEY_ALIAS`, 
 1. Open NexTera → complete the orb intro and accept the Privacy Policy.
 2. Add your **Gemini API key** in **Settings → AI & keys** (and tap **Test**).
 3. Enable permissions as needed:
-   - **Microphone & Notifications** (for Live Voice, `STOP` notification, and reminders)
-   - **Accessibility Service** (if greyed out on sideloaded builds: *Settings → Apps → NexTera → ⋮ → Allow restricted settings*)
-   - **Notification Access** (optional — read & quick-reply to notifications)
-   - **Contacts & Phone** (optional — direct calling)
-   - **All files access or picked folder** (optional — local file search, open, share, and summaries)
-4. Optional:
-   - **Settings → Voice → Auto-start voice on open** to toggle automatic voice activation on launch.
-   - **Settings → Voice → Set as default assistant** & **Add Quick Settings tile**.
+   - **Microphone & Notifications** (Live Voice, `STOP` action, reminders)
+   - **Accessibility Service** *(sideload tip: Settings → Apps → NexTera → ⋮ → Allow restricted settings)*
+   - **Notification Access**, **Contacts & Phone**, **All files access / picked folder** (all optional)
+4. Optional: toggle **Auto-start voice on open**, **Set as default assistant**, and **Add Quick Settings tile** under **Settings → Voice**.
 
 ---
 
@@ -174,30 +188,30 @@ Or provide `NEXTERA_STORE_FILE`, `NEXTERA_STORE_PASSWORD`, `NEXTERA_KEY_ALIAS`, 
 
 | Permission | Purpose |
 | --- | --- |
-| `INTERNET`, `ACCESS_NETWORK_STATE` | Calls to user-configured Gemini, OpenAI, Cloudflare, and search endpoints |
+| `INTERNET`, `ACCESS_NETWORK_STATE` | Calls to user-configured Gemini, OpenAI, Cloudflare & search endpoints |
 | `RECORD_AUDIO`, `FOREGROUND_SERVICE_MICROPHONE` | Full-duplex Live Voice (no wake word; mic stays off until started) |
 | `FOREGROUND_SERVICE_MEDIA_PROJECTION` | Optional live screen sharing during voice sessions |
-| `POST_NOTIFICATIONS` | Foreground voice controls, `STOP` action, and local reminders |
+| `POST_NOTIFICATIONS` | Foreground voice controls, `STOP` action & local reminders |
 | `READ_CONTACTS`, `CALL_PHONE` | Optional local contact resolution & approved phone calls |
 | `SET_ALARM`, `WRITE_SETTINGS`, `ACCESS_NOTIFICATION_POLICY`, `BLUETOOTH_CONNECT` | Optional Fast Actions (alarms, timers, brightness, DND, Bluetooth) |
-| `MANAGE_EXTERNAL_STORAGE` | Optional local file search (a folder-picker alternative is also supported) |
-
----
-
-## Privacy Note
-
-- Free-tier Gemini API usage has rate limits (see Google AI Studio), and Google may use submitted prompts/audio to improve its products according to its terms.
-- Test without sensitive personal content on screen.
-- NexTera never includes `SEND_SMS`, never bundles developer API keys, and never uploads your local encrypted profile to any model.
+| `MANAGE_EXTERNAL_STORAGE` | Optional local file search (folder-picker alternative supported) |
 
 ---
 
 ## Developer
 
+<div align="center">
+
+<img src="docs/nextera-logo.svg" alt="NexTera" width="44" />
+
 **Shashank Kumar** — Developer & Owner of NexTera  
 Full Stack Developer | MERN | Python | AI/ML | DSA · Muzaffarpur, Bihar, India
 
-- Email: `shashankmuz3@gmail.com`
-- Repository: [github.com/Shashank028R/NexTera](https://github.com/Shashank028R/NexTera)
-- Issues: [GitHub Issues](https://github.com/Shashank028R/NexTera/issues)
-- Profiles: [GitHub](https://github.com/Shashank028R) · [LinkedIn](https://linkedin.com/in/Shashank-Kumar) · [LeetCode](https://leetcode.com/u/Shashank028R)
+[![GitHub](https://img.shields.io/badge/GitHub-Shashank028R-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Shashank028R)
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-Shashank%20Kumar-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white)](https://linkedin.com/in/Shashank-Kumar)
+[![LeetCode](https://img.shields.io/badge/LeetCode-Shashank028R-FFA116?style=for-the-badge&logo=leetcode&logoColor=000000)](https://leetcode.com/u/Shashank028R)
+[![Email](https://img.shields.io/badge/Email-shashankmuz3%40gmail.com-EA4335?style=for-the-badge&logo=gmail&logoColor=white)](mailto:shashankmuz3@gmail.com)
+
+<sub>[Repository](https://github.com/Shashank028R/NexTera) · [Report an Issue](https://github.com/Shashank028R/NexTera/issues)</sub>
+
+</div>

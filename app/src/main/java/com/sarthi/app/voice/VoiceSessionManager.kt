@@ -523,8 +523,22 @@ object VoiceSessionManager {
         syncBottomBar()
     }
 
+    private fun isScreenFrameProtectedNow(): Boolean {
+        val ctx = appContext ?: return true
+        val fgPkg = SarthiAccessibilityService.currentForegroundPackageName()
+        val blockedPackages = com.sarthi.app.safety.SharedPreferencesBlockedPackagesStore.create(ctx).getBlockedPackages()
+        return fgPkg in blockedPackages || SarthiAccessibilityService.hasVisiblePasswordFieldNow()
+    }
+
     fun onProjectedFrame(base64Jpeg: String) {
         if (!_uiState.value.isRunning || !_uiState.value.isScreenSharing) return
+        // Re-check blocked-app & password protection IMMEDIATELY before sending every frame!
+        if (isScreenFrameProtectedNow()) {
+            ScreenShareStateHolder.clearLatestFrame()
+            ScreenShareService.discardPendingFrames("voice_presend_block")
+            Log.i(TAG, "Dropped projected frame immediately before send (protected screen)")
+            return
+        }
         liveClient?.sendVideoFrame(base64Jpeg)
     }
 
@@ -555,6 +569,11 @@ object VoiceSessionManager {
                 when (val result = SarthiAccessibilityService.captureScreenFrameForLive()) {
                     is ActionResult.Success -> {
                         if (!isActive || !_uiState.value.isRunning || !_uiState.value.isScreenSharing) continue
+                        if (isScreenFrameProtectedNow()) {
+                            ScreenShareStateHolder.clearLatestFrame()
+                            ScreenShareService.discardPendingFrames("loop_presend_block")
+                            continue
+                        }
                         lastBlockedPackage = null
                         val b64 = result.data
                         if (!b64.isNullOrBlank()) {
@@ -1955,6 +1974,19 @@ object VoiceSessionManager {
             } else {
                 // Fresh user turn -> allow deliberate resend of the exact same message later.
                 SarthiAccessibilityService.notifyUserTurnStarted()
+                // When user asks about the screen, push a fresh verified frame immediately first.
+                if (ScreenShareQuestionDetector.isAskingAboutScreen(userText)) {
+                    val requested = ScreenShareService.requestFreshFrameNow()
+                    if (!requested) {
+                        scope.launch {
+                            val res = SarthiAccessibilityService.captureScreenFrameForLive()
+                            if (res is ActionResult.Success && !res.data.isNullOrBlank() && !isScreenFrameProtectedNow()) {
+                                client.sendVideoFrame(res.data)
+                                Log.i(TAG, "Sent fresh on-demand screenshot frame before screen question answer")
+                            }
+                        }
+                    }
+                }
             }
             // If an active multi-app task is paused on ask_user(), hand the user's live reply straight back
             // so the task resumes from the exact same step!
