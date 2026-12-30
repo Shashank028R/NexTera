@@ -4,9 +4,18 @@ import java.util.Locale
 
 /**
  * Deterministic, 100% on-device command parser for PDF edit descriptions (zero network calls).
- * Also provides pure helper functions for page selection and simple literal PDF text replacement.
+ * Also provides pure helper functions for page selection, Unicode/Devanagari detection,
+ * proper PDF literal string escaping, and bracket/paren-safe `Tj` / `TJ` token replacement.
  */
 object PdfEditCommandParser {
+
+    /**
+     * Returns true when [text] contains any glyph outside PDF standard Type1 WinAnsi/ASCII
+     * (e.g. Hindi Devanagari U+0900..U+097F, rupee symbol ₹ U+20B9, smart quotes, emoji).
+     * When true, callers must render text via Android HarfBuzz/StaticLayout instead of Type1 Helvetica.
+     */
+    fun needsUnicodeRendering(text: String): Boolean =
+        text.any { ch -> ch != '\n' && ch != '\r' && ch != '\t' && ch.code !in 32..126 && ch.code !in 160..255 }
 
     fun parsePageSelection(raw: String, maxPages: Int): List<Int> {
         if (maxPages <= 0) return emptyList()
@@ -188,9 +197,11 @@ object PdfEditCommandParser {
     }
 
     /**
-     * Replaces plain literal PDF string tokens in both `(text) Tj` and `[(a) 10 (b)] TJ`
-     * inside an uncompressed content stream.
-     * Returns (updatedContent, replacementCount). Does NOT pretend to handle subsetted/CID fonts.
+     * Character-by-character scanner replacing literal PDF string tokens inside both
+     * `(text) Tj` and `[(a) -10 (b)] TJ` without breaking on escaped characters,
+     * balanced nested parentheses `((1))`, or square brackets `[` / `]` inside strings.
+     *
+     * Returns (updatedContent, replacementCount). Does NOT modify non-Latin/CID glyph streams.
      */
     fun replaceLiteralPdfText(
         content: String,
@@ -198,42 +209,70 @@ object PdfEditCommandParser {
         replaceText: String,
     ): Pair<String, Int> {
         if (findText.isEmpty() || content.isEmpty()) return content to 0
+        if (needsUnicodeRendering(findText) || needsUnicodeRendering(replaceText)) return content to 0
+
         val escFind = escapePdfLiteral(findText)
         val escReplace = escapePdfLiteral(replaceText)
-        val tjRegex = Regex("""\(([^()\\]*(?:\\.[^()\\]*)*)\)(\s*Tj)""")
+        val out = StringBuilder(content.length)
+        var i = 0
         var count = 0
-        var updated = tjRegex.replace(content) { match ->
-            val inner = match.groupValues[1]
-            val suffix = match.groupValues[2]
-            if (inner.contains(escFind)) {
-                count++
-                "(${inner.replace(escFind, escReplace)})$suffix"
-            } else {
-                match.value
-            }
-        }
-        // Also inspect literal strings inside TJ arrays: [(Hello) -20 (World)] TJ
-        val tjArrayRegex = Regex("""\[([^\]]*?)\](\s*TJ)""")
-        val innerLiteral = Regex("""\(([^()\\]*(?:\\.[^()\\]*)*)\)""")
-        updated = tjArrayRegex.replace(updated) { arrMatch ->
-            val arrayBody = arrMatch.groupValues[1]
-            val suffix = arrMatch.groupValues[2]
-            val replacedBody = innerLiteral.replace(arrayBody) { lit ->
-                val inner = lit.groupValues[1]
-                if (inner.contains(escFind)) {
-                    count++
-                    "(${inner.replace(escFind, escReplace)})"
-                } else {
-                    lit.value
+        val n = content.length
+
+        while (i < n) {
+            if (content[i] == '(') {
+                val endIdx = findClosingPdfParen(content, i)
+                if (endIdx < 0) {
+                    out.append(content[i])
+                    i++
+                    continue
                 }
+                val inner = content.substring(i + 1, endIdx)
+                // Also support matching unescaped balanced inner text when findText contains '(' or ')'.
+                val replacedInner = when {
+                    inner.contains(escFind) -> {
+                        count++
+                        inner.replace(escFind, escReplace)
+                    }
+                    (findText.contains('(') || findText.contains(')')) && inner.contains(findText) -> {
+                        count++
+                        inner.replace(findText, escReplace)
+                    }
+                    else -> inner
+                }
+                out.append('(').append(replacedInner).append(')')
+                i = endIdx + 1
+            } else {
+                out.append(content[i])
+                i++
             }
-            if (replacedBody != arrayBody) "[$replacedBody]$suffix" else arrMatch.value
         }
-        return updated to count
+        return out.toString() to count
+    }
+
+    /** Finds the matching closing `)` for a PDF literal string starting at [openIndex], respecting escapes and balanced nested parens. */
+    private fun findClosingPdfParen(text: String, openIndex: Int): Int {
+        var depth = 0
+        var i = openIndex
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch == '\\') {
+                i += 2
+                continue
+            }
+            if (ch == '(') depth++
+            else if (ch == ')') {
+                depth--
+                if (depth == 0) return i
+            }
+            i++
+        }
+        return -1
     }
 
     fun escapePdfLiteral(input: String): String = input
         .replace("\\", "\\\\")
         .replace("(", "\\(")
         .replace(")", "\\)")
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
 }

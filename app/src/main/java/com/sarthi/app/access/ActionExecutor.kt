@@ -227,8 +227,28 @@ class ActionExecutor(
                     }
                 }
                 // Phase 17: Verify single-use approval token & exact fingerprint (recipient/number/text unchanged).
-                if (decision.approvalKind == ApprovalKind.MESSAGE || decision.approvalKind == ApprovalKind.CALL) {
-                    val freshFingerprint = if (action is AgentAction.ShareFileToApp) {
+                if (decision.approvalKind == ApprovalKind.MESSAGE || decision.approvalKind == ApprovalKind.CALL || decision.approvalKind == ApprovalKind.SIGN_IN) {
+                    val freshFingerprint = if (decision.approvalKind == ApprovalKind.SIGN_IN) {
+                        val targetNode = resolvedTarget
+                        val freshSignIn = com.sarthi.app.safety.SignInPolicy.inspect(
+                            targetLabel = targetNode?.safetyLabelText().orEmpty(),
+                            appLabel = backend.appLabelForPackage(backend.currentForegroundPackage()),
+                            screenText = backend.currentScreenSummaryText(),
+                        )
+                        val freshSite = buildString {
+                            append(freshSignIn.siteOrAppName.ifBlank { backend.appLabelForPackage(backend.currentForegroundPackage()) })
+                            if (!freshSignIn.domain.isNullOrBlank() && !freshSignIn.siteOrAppName.contains(freshSignIn.domain, ignoreCase = true)) {
+                                append(" (").append(freshSignIn.domain).append(")")
+                            }
+                        }
+                        ApprovalFingerprint.compute(
+                            kind = ApprovalKind.SIGN_IN,
+                            packageName = backend.currentForegroundPackage(),
+                            recipient = freshSignIn.accountEmail,
+                            appOrNumber = freshSite,
+                            messageText = if (freshSignIn.hasExtraScopes) freshSignIn.extraScopes.joinToString(", ") else "basic_profile",
+                        )
+                    } else if (action is AgentAction.ShareFileToApp) {
                         val freshTargetPkg = resolvedApp?.packageName?.trim()
                         val freshTargetLabel = resolvedApp?.label?.takeIf { it.isNotBlank() } ?: action.appName
                         val captionNote = action.text?.trim()?.takeIf { it.isNotEmpty() }?.let { "\nPrompt: $it" }.orEmpty()

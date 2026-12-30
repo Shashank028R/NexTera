@@ -225,6 +225,14 @@ object NexTeraCapabilities {
             screenName = "CUSTOM_INSTRUCTIONS",
         ),
         CapabilityEntry(
+            id = "google_sign_in",
+            name = "Google Sign-In (Safe & Consent-Gated)",
+            whatItDoes = "Continues with an existing Google account on your phone only when you explicitly ask, showing the site/app name, real domain, and account for one approval.",
+            limits = "Never types, reads, stores, or speaks passwords, OTPs, PINs, or recovery codes, and never approves 2-step verification. Extra access scopes (Gmail, Drive, Contacts, Calendar, etc.) require a manual tap. Suspicious domains are stopped. Banking, payment, and password-manager apps remain blocked.",
+            howToOpen = "Say 'sign in with Google' on a supported app or site when prompted.",
+            toolName = "start_task",
+        ),
+        CapabilityEntry(
             id = "about_profile_setup",
             name = "About, Encrypted Profile, Setup Guide & Privacy",
             whatItDoes = "Shows hardcoded developer info & build fingerprint (About), optional Keystore-encrypted local profile strictly isolated from prompts/network, API key setup guide, and privacy policy.",

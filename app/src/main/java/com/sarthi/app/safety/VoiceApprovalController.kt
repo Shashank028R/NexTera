@@ -79,16 +79,19 @@ object ApprovalFingerprint {
         recipient: String?,
         appOrNumber: String?,
         messageText: String?,
-        actionSummary: String,
+        actionSummary: String = "",
     ): String {
         fun norm(v: String?) = v.orEmpty().trim().replace(Regex("""\s+"""), " ")
+        // Canonical key excludes freeform actionSummary wording so model retries with slightly
+        // different wording (e.g. "Tap Send" vs "Send message to Rahul") map to the SAME action,
+        // while ANY change to recipient, app/number, or message text creates a NEW key!
+        val canonicalBody = if (kind == ApprovalKind.OTHER) norm(actionSummary) else norm(messageText)
         return listOf(
             kind.name,
             norm(packageName).lowercase(Locale.ROOT),
-            norm(recipient),
-            norm(appOrNumber),
-            norm(messageText),
-            norm(actionSummary),
+            norm(recipient).lowercase(Locale.ROOT),
+            norm(appOrNumber).lowercase(Locale.ROOT),
+            canonicalBody,
         ).joinToString("|")
     }
 
@@ -116,6 +119,12 @@ object ApprovalFingerprint {
                     else ->
                         "Message $recipient on $appOrNum?"
                 }
+            }
+
+            ApprovalKind.SIGN_IN -> {
+                val acct = confirm.recipient?.trim()?.takeIf { it.isNotEmpty() }
+                val site = confirm.appOrNumber?.trim()?.takeIf { it.isNotEmpty() } ?: confirm.appLabel
+                if (acct != null) "Sign in to $site using $acct?" else "Sign in to $site with Google?"
             }
 
             ApprovalKind.OTHER -> {
@@ -460,29 +469,38 @@ class VoiceApprovalController(
         const val ECHO_GUARD_TAIL_MS = 450L
 
         private val DENY_WORDS = setOf(
-            "deny", "no", "cancel", "stop", "dont", "don't", "reject", "abort", "decline", "nope", "never",
-            "not", "wait", "ruko", "nahi", "nahin", "mat", "band", "mana",
-            "नहीं", "नही", "मत", "रुको", "बंद", "मना",
+            "deny", "no", "cancel", "stop", "dont", "don't", "wont", "won't", "cant", "can't",
+            "reject", "abort", "decline", "nope", "never", "not", "wait", "hold", "ruko",
+            "nahi", "nahin", "mat", "band", "mana", "but", "however", "lekin", "par", "magar",
+            "नहीं", "नही", "मत", "रुको", "बंद", "मना", "लेकिन", "पर", "मगर",
         )
 
-        private val UNCERTAINTY_WORDS = setOf(
-            "maybe", "perhaps", "might", "could", "check", "what", "who", "why", "huh", "um", "uh", "hmm",
-            "later", "second", "other", "change", "instead", "me", "say", "said",
-            "शायद", "पता", "रुको", "कब", "कौन",
+        private val CONDITION_AND_QUESTION_WORDS = setOf(
+            "if", "unless", "when", "after", "before", "until", "provided", "suppose", "except",
+            "maybe", "perhaps", "might", "could", "would", "should", "shall", "can",
+            "what", "who", "why", "how", "which", "where", "does", "did", "is", "are",
+            "huh", "um", "uh", "hmm", "later", "second", "other", "another", "different",
+            "change", "edit", "modify", "instead", "check", "first", "me", "say", "said",
+            "agar", "jab", "warna", "badlo", "baad", "kya", "kaun", "kyun", "kaise", "kab", "kahan", "konsa",
+            "शायद", "पता", "कब", "कौन", "क्या", "क्यों", "कैसे", "अगर", "बाद", "बदलो",
         )
 
         private val ALLOWED_AFFIRMATION_WORDS = setOf(
-            "allow", "send", "yes", "ok", "okay", "haan", "han", "ha", "ji", "bhej", "bhejdo", "bhejo",
-            "do", "please", "it", "the", "message", "kar", "karo", "now", "call",
-            "अलाउ", "अनुमति", "हाँ", "हां", "भेज", "भेजदो", "भेजो", "दो", "करो", "दें", "जी",
+            "allow", "send", "yes", "yeah", "yep", "sure", "ok", "okay", "confirm", "approve", "proceed",
+            "go", "ahead", "haan", "han", "ha", "ji", "bhej", "bhejdo", "bhejo", "sign", "in",
+            "do", "please", "pls", "it", "the", "message", "msg", "this", "that", "kar", "karo",
+            "de", "dena", "now", "call", "na", "yaar", "fine", "good", "right", "let's", "lets", "with", "to",
+            "अलाउ", "अनुमति", "हाँ", "हां", "भेज", "भेजदो", "भेजो", "दो", "करो", "दें", "जी", "ना", "अब",
         )
 
         private val ALLOW_TRIGGERS = setOf(
-            "allow", "send", "yes", "haan", "han", "ha", "bhej", "bhejdo", "bhejo",
+            "allow", "send", "yes", "yeah", "yep", "sure", "confirm", "approve", "proceed",
+            "haan", "han", "ha", "bhej", "bhejdo", "bhejo",
             "अलाउ", "अनुमति", "हाँ", "हां", "भेज", "भेजदो", "भेजो",
         )
 
         fun isLikelyDeny(raw: String): Boolean {
+            if (raw.contains('?')) return false
             val cleaned = raw.lowercase(Locale.ROOT)
                 .replace(Regex("""[^\p{L}\p{M}\p{N}\s']"""), " ")
                 .trim()
@@ -491,14 +509,20 @@ class VoiceApprovalController(
         }
 
         /**
-         * Strict parser:
-         * - Any negation word anywhere -> DENY.
-         * - Only short (<= 4 words) clean phrases containing "allow", "send", "yes", "haan",
-         *   "bhej do" / "bhejdo" / "bhejo" (or Hindi equivalents) with zero uncertainty words -> ALLOW.
-         * - Everything else -> UNCLEAR (cancels immediately, never approves).
+         * Natural-language strict parser:
+         * - Any question mark `?` -> UNCLEAR (never approves).
+         * - Any negation / wait / objection word (`no`, `wait`, `but`, `nahi`, `lekin`, `par`, etc.) -> DENY.
+         * - Any condition / change / question word (`if`, `unless`, `change`, `what`, `kya`, `agar`, etc.) -> UNCLEAR (never approves).
+         * - Accepts natural clear approvals up to 6 words: e.g. "allow", "yes", "send", "haan", "bhej do",
+         *   "yes send it", "haan bhej do na", "go ahead", "ok go ahead", "yes sign in".
+         * - Special guard: "go" requires "ahead" (so "go away" never approves); "sign" requires "in".
          */
         fun classifySpokenDecision(raw: String): SpokenDecision {
-            val cleaned = raw.lowercase(Locale.ROOT)
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return SpokenDecision.UNCLEAR
+            if (trimmed.contains('?')) return SpokenDecision.UNCLEAR
+
+            val cleaned = trimmed.lowercase(Locale.ROOT)
                 .replace(Regex("""[^\p{L}\p{M}\p{N}\s']"""), " ")
                 .trim()
             if (cleaned.isEmpty()) return SpokenDecision.UNCLEAR
@@ -508,13 +532,19 @@ class VoiceApprovalController(
             if (words.any { it in DENY_WORDS }) {
                 return SpokenDecision.DENY
             }
-            if (words.size > 4) {
+            if (words.any { it in CONDITION_AND_QUESTION_WORDS }) {
                 return SpokenDecision.UNCLEAR
             }
-            if (words.any { it in UNCERTAINTY_WORDS }) {
+            if (words.size > 6) {
                 return SpokenDecision.UNCLEAR
             }
-            val hasTrigger = words.any { it in ALLOW_TRIGGERS }
+            if (words.contains("go") && !words.contains("ahead")) {
+                return SpokenDecision.UNCLEAR
+            }
+            if (words.contains("sign") && !words.contains("in")) {
+                return SpokenDecision.UNCLEAR
+            }
+            val hasTrigger = words.any { it in ALLOW_TRIGGERS } || (words.contains("go") && words.contains("ahead"))
             val allAllowed = words.all { it in ALLOWED_AFFIRMATION_WORDS }
             return if (hasTrigger && allAllowed) SpokenDecision.ALLOW else SpokenDecision.UNCLEAR
         }

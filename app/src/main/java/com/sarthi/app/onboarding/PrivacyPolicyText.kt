@@ -65,7 +65,10 @@ object PrivacyPolicyText {
         PolicySection(
             title = "6. Protections & Your Controls",
             body = "• Banking, UPI, payment, and password-manager apps are blocked by SafetyGate.\n" +
+                "• Google Sign-In: Allowed only when you explicitly ask, using an account already on your device. NexTera displays the site/app name, real domain, and account for one approval (and asks which account if several match). Extra access scopes (Gmail, Drive, Contacts, Calendar, etc.) require a manual tap; suspicious domains are blocked.\n" +
+                "• Credentials & 2FA: NexTera never types, reads, stores, or speaks passwords, OTPs, PINs, or recovery codes, and never approves 2-step verification. Control is handed back to you for those steps.\n" +
                 "• Destructive actions and local file reads require a manual Allow tap.\n" +
+                "• Voice approvals require live mic audio after readout (with background media paused or tap-only fallback); one unclear answer asks once more, then cancels.\n" +
                 "• STOP cancels running voice sessions and tasks immediately.\n" +
                 "• You can delete API keys, profile data, chat threads, task history, and temp files anytime inside NexTera or by clearing app storage / uninstalling.",
         ),

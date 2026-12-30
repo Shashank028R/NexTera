@@ -116,5 +116,65 @@ class PdfEditorTest {
         assertEquals("""a\(b\)\\c\\d""", PdfEditCommandParser.escapePdfLiteral("""a(b)\c\d"""))
         assertEquals("""hello \(world\)""", PdfEditCommandParser.escapePdfLiteral("hello (world)"))
         assertEquals("""slash \\ here""", PdfEditCommandParser.escapePdfLiteral("""slash \ here"""))
+        assertEquals("""line1\nline2\rline3""", PdfEditCommandParser.escapePdfLiteral("line1\nline2\rline3"))
+    }
+
+    @Test
+    fun handlesBracketsAndNestedParensInPdfLiteralReplacement() {
+        // Brackets inside a TJ array must NOT terminate scanning early!
+        val tjWithBrackets = "BT [(Price [INR]) -10 (Status: Draft)] TJ ET"
+        val (updatedTj, countTj) = PdfEditCommandParser.replaceLiteralPdfText(tjWithBrackets, "Draft", "Final")
+        assertEquals(1, countTj)
+        assertTrue(updatedTj.contains("(Price [INR])"))
+        assertTrue(updatedTj.contains("(Status: Final)"))
+
+        // Nested balanced parens + brackets inside Tj
+        val nested = "BT (Copy (1) [Draft]) Tj ET"
+        val (updatedNested, countNested) = PdfEditCommandParser.replaceLiteralPdfText(nested, "Draft", "Final")
+        assertEquals(1, countNested)
+        assertEquals("BT (Copy (1) [Final]) Tj ET", updatedNested)
+
+        // Replacement containing parens & brackets must be properly escaped
+        val (escapedOut, escapedCount) = PdfEditCommandParser.replaceLiteralPdfText(
+            "BT (Tag: Old) Tj ET",
+            "Old",
+            "New (v2) [OK]",
+        )
+        assertEquals(1, escapedCount)
+        assertEquals("""BT (Tag: New \(v2\) [OK]) Tj ET""", escapedOut)
+    }
+
+    @Test
+    fun detectsHindiAndUnicodeAndPreservesHindiInSanitizedHtml() {
+        assertTrue(PdfEditCommandParser.needsUnicodeRendering("नमस्ते दुनिया"))
+        assertTrue(PdfEditCommandParser.needsUnicodeRendering("कुल राशि ₹1,250"))
+        assertTrue(!PdfEditCommandParser.needsUnicodeRendering("Invoice [2026] (Final)"))
+
+        // Non-Latin replacement must NOT corrupt raw ISO-8859-1 PDF streams
+        val asciiStream = "BT (Hello Draft) Tj ET"
+        val (unchanged, count) = PdfEditCommandParser.replaceLiteralPdfText(asciiStream, "Draft", "नमस्ते")
+        assertEquals(0, count)
+        assertEquals(asciiStream, unchanged)
+
+        val rawHindiHtml = """
+            <h2>हिंदी चालान</h2>
+            <p>ग्राहक: राहुल शर्मा • कुल: ₹1,500 [भुगतान शेष]</p>
+            <div class="page-break"></div>
+            <p>पृष्ठ 2: धन्यवाद</p>
+            <script>alert('xss')</script>
+        """.trimIndent()
+        val safe = HtmlSanitizer.extractHtmlBlock(rawHindiHtml)
+        assertTrue(safe.contains("हिंदी चालान"))
+        assertTrue(safe.contains("₹1,500"))
+        assertTrue(safe.contains("पृष्ठ 2: धन्यवाद"))
+        assertTrue(safe.contains("Noto Sans Devanagari"))
+        assertTrue(safe.contains("@page"))
+        assertTrue(safe.contains("page-break"))
+        assertTrue(!safe.contains("<script", ignoreCase = true))
+
+        val prompt = HtmlSanitizer.buildCreatePdfPrompt("2 page Hindi invoice with ₹500")
+        assertTrue(prompt.contains("Noto Sans Devanagari"))
+        assertTrue(prompt.contains("page-break"))
+        assertTrue(prompt.contains("2 page Hindi invoice with ₹500"))
     }
 }

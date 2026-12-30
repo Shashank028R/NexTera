@@ -152,6 +152,20 @@ class SafetyGate(
             )
         }
 
+        // 3c. BLOCK: 2-step verification, recovery codes, passkeys, and credential approval prompts.
+        if ((action is AgentAction.Tap || action is AgentAction.LongPress) &&
+            context.targetNode != null &&
+            SignInPolicy.isTwoFactorOrCredentialScreen(context.screenSummaryText)
+        ) {
+            val targetLower = context.targetNode.safetyLabelText().lowercase(Locale.ROOT)
+            val isNeutralEscape = targetLower == "cancel" || targetLower == "back" || targetLower == "dismiss" || targetLower == "close"
+            if (!isNeutralEscape) {
+                return SafetyDecision.Block(
+                    "Blocked: NexTera never handles passwords, OTPs, PINs, recovery codes, or 2-step verification. Please complete this step yourself, then tell me to resume.",
+                )
+            }
+        }
+
         // 4. CONFIRM (tap-only): Security/privacy/accessibility settings pages.
         if (action is AgentAction.OpenSettings) {
             val page = action.page.trim().lowercase(Locale.ROOT)
@@ -207,6 +221,17 @@ class SafetyGate(
                 val paymentBlockReason = matchPaymentBlockReason(labelText)
                 if (paymentBlockReason != null) {
                     return SafetyDecision.Block(paymentBlockReason)
+                }
+
+                // Suspicious domain block during any Google Sign-In / OAuth flow.
+                val preSignIn = SignInPolicy.inspect(labelText, appLabel, context.screenSummaryText)
+                val isPreSignInTap = preSignIn.isGoogleSignIn ||
+                    (preSignIn.isAccountChooser && SignInPolicy.extractAccountEmail(labelText) != null) ||
+                    (preSignIn.isOAuthConsent && SignInPolicy.isOAuthConsentActionLabel(labelText))
+                if (isPreSignInTap && preSignIn.isSuspiciousDomain) {
+                    return SafetyDecision.Block(
+                        "Blocked: suspicious sign-in domain detected — ${preSignIn.suspiciousDomainReason}. Please stop and verify manually.",
+                    )
                 }
 
                 val match = matchConfirmDecision(labelText, fgPkg, appLabel, actionSummary, context)
@@ -405,6 +430,61 @@ class SafetyGate(
                 actionSummary = actionSummary,
                 voiceApprovalEligible = false,
                 approvalKind = ApprovalKind.OTHER,
+            )
+        }
+
+        // Google Sign-In / OAuth consent safety checks
+        val signIn = SignInPolicy.inspect(
+            targetLabel = labelText,
+            appLabel = appLabel,
+            screenText = context.screenSummaryText,
+        )
+        val isSignInAction = signIn.isGoogleSignIn ||
+            (signIn.isAccountChooser && SignInPolicy.extractAccountEmail(labelText) != null) ||
+            (signIn.isOAuthConsent && SignInPolicy.isOAuthConsentActionLabel(labelText))
+
+        if (isSignInAction) {
+            if (signIn.isSuspiciousDomain) {
+                return null
+            }
+            val siteLabel = buildString {
+                append(signIn.siteOrAppName.ifBlank { appLabel })
+                if (!signIn.domain.isNullOrBlank() && !signIn.siteOrAppName.contains(signIn.domain, ignoreCase = true)) {
+                    append(" (").append(signIn.domain).append(")")
+                }
+            }
+            val acct = signIn.accountEmail
+            val fp = ApprovalFingerprint.compute(
+                kind = ApprovalKind.SIGN_IN,
+                packageName = foregroundPackage,
+                recipient = acct,
+                appOrNumber = siteLabel,
+                messageText = if (signIn.hasExtraScopes) signIn.extraScopes.joinToString(", ") else "basic_profile",
+            )
+            if (signIn.hasExtraScopes) {
+                val scopeList = signIn.extraScopes.joinToString(", ")
+                return SafetyDecision.Confirm(
+                    reason = "This sign-in requests extra access ($scopeList). Tap Allow only if you trust $siteLabel.",
+                    appLabel = siteLabel,
+                    actionSummary = "Grant $scopeList to $siteLabel${acct?.let { " ($it)" }.orEmpty()}",
+                    voiceApprovalEligible = false,
+                    approvalKind = ApprovalKind.SIGN_IN,
+                    recipient = acct,
+                    appOrNumber = siteLabel,
+                    messageText = "Extra access: $scopeList",
+                    fingerprint = fp,
+                )
+            }
+            return SafetyDecision.Confirm(
+                reason = "Confirm Google Sign-In to $siteLabel${acct?.let { " with $it" }.orEmpty()}.",
+                appLabel = siteLabel,
+                actionSummary = "Sign in to $siteLabel${acct?.let { " ($it)" }.orEmpty()}",
+                voiceApprovalEligible = true,
+                approvalKind = ApprovalKind.SIGN_IN,
+                recipient = acct,
+                appOrNumber = siteLabel,
+                messageText = null,
+                fingerprint = fp,
             )
         }
 

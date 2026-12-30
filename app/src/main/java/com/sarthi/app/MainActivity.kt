@@ -210,6 +210,8 @@ class MainActivity : ComponentActivity() {
         FilesViewModel.Factory(applicationContext)
     }
 
+    private val pdfEditorViewModel: com.sarthi.app.pdfeditor.PdfEditorViewModel by viewModels()
+
     private val providerViewModel: ProviderViewModel by viewModels {
         val modelPrefs = applicationContext.getSharedPreferences("nextera_model_prefs", MODE_PRIVATE)
         ProviderViewModel.Factory(
@@ -888,6 +890,7 @@ class MainActivity : ComponentActivity() {
 
                     SarthiScreen.PDF_EDITOR -> {
                         com.sarthi.app.pdfeditor.PdfEditorScreen(
+                            viewModel = pdfEditorViewModel,
                             contentPadding = navBottomPadding,
                             onBack = viewModel::openTools,
                         )

@@ -121,6 +121,7 @@ data class NodeTargetInfo(
 enum class ApprovalKind {
     CALL,
     MESSAGE,
+    SIGN_IN,
     OTHER,
 }
 

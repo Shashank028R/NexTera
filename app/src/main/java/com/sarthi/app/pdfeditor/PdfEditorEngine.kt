@@ -6,7 +6,11 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.graphics.pdf.PdfRenderer
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
@@ -219,15 +223,33 @@ object PdfEditorEngine {
                     val idx = (op.page - 1).coerceIn(0, doc.numberOfPages - 1)
                     val page = doc.getPage(idx)
                     val box = page.mediaBox
+                    val fontSize = op.fontSize.coerceIn(8f, 48f)
                     val x = box.lowerLeftX + box.width * op.xPercent.coerceIn(0.02f, 0.90f)
                     val y = box.upperRightY - box.height * op.yPercent.coerceIn(0.04f, 0.96f)
-                    PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
-                        cs.beginText()
-                        cs.setNonStrokingColor(0f, 0f, 0f)
-                        cs.setFont(PDType1Font.HELVETICA, op.fontSize.coerceIn(8f, 48f))
-                        cs.newLineAtOffset(x, y)
-                        cs.showText(sanitizeForType1(op.text))
-                        cs.endText()
+                    if (PdfEditCommandParser.needsUnicodeRendering(op.text)) {
+                        // Crisp HarfBuzz rendering via Android StaticLayout (supports Hindi Devanagari, ₹, etc.)
+                        val maxW = ((box.upperRightX - x - 12f).coerceAtLeast(80f) * UNICODE_TEXT_RENDER_SCALE).toInt()
+                        val bmp = renderUnicodeTextBitmap(op.text, fontSize, Color.BLACK, maxW)
+                        try {
+                            val pdImage = LosslessFactory.createFromImage(doc, bmp)
+                            val drawW = bmp.width / UNICODE_TEXT_RENDER_SCALE
+                            val drawH = bmp.height / UNICODE_TEXT_RENDER_SCALE
+                            val drawY = (y - drawH + fontSize * 0.2f).coerceAtLeast(box.lowerLeftY + 4f)
+                            PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                                cs.drawImage(pdImage, x, drawY, drawW, drawH)
+                            }
+                        } finally {
+                            bmp.recycle()
+                        }
+                    } else {
+                        PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                            cs.beginText()
+                            cs.setNonStrokingColor(0f, 0f, 0f)
+                            cs.setFont(PDType1Font.HELVETICA, fontSize)
+                            cs.newLineAtOffset(x, y)
+                            cs.showText(sanitizeForType1(op.text))
+                            cs.endText()
+                        }
                     }
                     doc.save(outFile)
                     PdfEditResult(outFile, "Added text on page ${idx + 1}.", newPageCount = doc.numberOfPages)
@@ -306,7 +328,13 @@ object PdfEditorEngine {
                         combined.write('\n'.code)
                     }
                     val rawText = combined.toString(Charsets.ISO_8859_1.name())
-                    val (updated, literalCount) = PdfEditCommandParser.replaceLiteralPdfText(rawText, op.findText, op.replaceText)
+                    val hasUnicode = PdfEditCommandParser.needsUnicodeRendering(op.findText) ||
+                        PdfEditCommandParser.needsUnicodeRendering(op.replaceText)
+                    val (updated, literalCount) = if (!hasUnicode) {
+                        PdfEditCommandParser.replaceLiteralPdfText(rawText, op.findText, op.replaceText)
+                    } else {
+                        rawText to 0
+                    }
                     if (literalCount > 0) {
                         val rawStream = doc.document.createCOSStream()
                         rawStream.createOutputStream().use { out ->
@@ -351,17 +379,31 @@ object PdfEditorEngine {
 
                                     // Choose crisp contrasting ink color (white on dark bg, black on light bg).
                                     val lum = 0.299f * br + 0.587f * bg + 0.114f * bb
-                                    if (lum < 0.45f) {
-                                        cs.setNonStrokingColor(1f, 1f, 1f)
-                                    } else {
-                                        cs.setNonStrokingColor(0.06f, 0.06f, 0.06f)
-                                    }
+                                    val inkColor = if (lum < 0.45f) Color.WHITE else Color.rgb(15, 15, 15)
                                     val fontSize = m.fontSize.coerceIn(7f, 48f)
-                                    cs.beginText()
-                                    cs.setFont(PDType1Font.HELVETICA, fontSize)
-                                    cs.newLineAtOffset(m.x, box.upperRightY - m.yTop - m.height + fontSize * 0.12f)
-                                    cs.showText(sanitizeForType1(op.replaceText))
-                                    cs.endText()
+                                    if (PdfEditCommandParser.needsUnicodeRendering(op.replaceText)) {
+                                        val maxW = ((box.upperRightX - m.x - 6f).coerceAtLeast(80f) * UNICODE_TEXT_RENDER_SCALE).toInt()
+                                        val bmp = renderUnicodeTextBitmap(op.replaceText, fontSize, inkColor, maxW)
+                                        try {
+                                            val pdImage = LosslessFactory.createFromImage(doc, bmp)
+                                            val drawW = bmp.width / UNICODE_TEXT_RENDER_SCALE
+                                            val drawH = bmp.height / UNICODE_TEXT_RENDER_SCALE
+                                            cs.drawImage(pdImage, m.x, box.upperRightY - m.yTop - m.height - 1f, drawW, drawH)
+                                        } finally {
+                                            bmp.recycle()
+                                        }
+                                    } else {
+                                        if (lum < 0.45f) {
+                                            cs.setNonStrokingColor(1f, 1f, 1f)
+                                        } else {
+                                            cs.setNonStrokingColor(0.06f, 0.06f, 0.06f)
+                                        }
+                                        cs.beginText()
+                                        cs.setFont(PDType1Font.HELVETICA, fontSize)
+                                        cs.newLineAtOffset(m.x, box.upperRightY - m.yTop - m.height + fontSize * 0.12f)
+                                        cs.showText(sanitizeForType1(op.replaceText))
+                                        cs.endText()
+                                    }
                                 }
                             }
                             pageBmp?.recycle()
@@ -686,7 +728,48 @@ object PdfEditorEngine {
         return bmp.getPixel(px, py)
     }
 
-    /** Standard Type1 Helvetica supports ASCII/WinAnsi; replace unsupported glyphs safely. */
-    private fun sanitizeForType1(input: String): String =
-        input.map { ch -> if (ch.code in 32..126 || ch.code in 160..255) ch else '?' }.joinToString("")
+    /**
+     * Renders Hindi / Devanagari / ₹ / arbitrary Unicode text to a transparent ARGB Bitmap
+     * using Android's StaticLayout + HarfBuzz text shaping so conjuncts render accurately.
+     */
+    private fun renderUnicodeTextBitmap(
+        text: String,
+        fontSizePt: Float,
+        textColor: Int,
+        maxWidthPx: Int,
+    ): Bitmap {
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = textColor
+            textSize = fontSizePt * UNICODE_TEXT_RENDER_SCALE
+            typeface = Typeface.SANS_SERIF
+        }
+        val safeMaxW = maxWidthPx.coerceAtLeast(64)
+        val layout = StaticLayout.Builder
+            .obtain(text, 0, text.length, paint, safeMaxW)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setIncludePad(true)
+            .build()
+        val measuredMaxLine = (0 until layout.lineCount)
+            .maxOfOrNull { layout.getLineWidth(it) }
+            ?: safeMaxW.toFloat()
+        val bmpW = kotlin.math.ceil(measuredMaxLine + 8f).toInt().coerceIn(8, safeMaxW + 8)
+        val bmpH = layout.height.coerceAtLeast(8)
+        val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        layout.draw(canvas)
+        return bmp
+    }
+
+    /** Standard Type1 Helvetica supports ASCII/WinAnsi; normalize smart punctuation before falling back. */
+    private fun sanitizeForType1(input: String): String = input
+        .replace('’', '\'')
+        .replace('‘', '\'')
+        .replace('“', '"')
+        .replace('”', '"')
+        .replace('–', '-')
+        .replace('—', '-')
+        .map { ch -> if (ch.code in 32..126 || ch.code in 160..255) ch else '?' }
+        .joinToString("")
+
+    private const val UNICODE_TEXT_RENDER_SCALE = 3.0f
 }

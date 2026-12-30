@@ -810,7 +810,7 @@ class SafetyOverlayManager(
             val shortId = activeCh?.let { ApprovalDeduplicator.shortId(it.fingerprint) } ?: "none"
             Log.i(TAG, "TIMING approval: id=$shortId event=readout_done mode=live")
             activeConfirmBadgeUpdater?.invoke(
-                "Say \"Allow\", \"Send\", \"Yes\", \"Haan\" or \"Bhej do\" (20s)",
+                "Say \"Yes\", \"Go ahead\", \"Send\" or \"Haan bhej do\" (20s)",
                 System.currentTimeMillis() + VoiceApprovalController.VOICE_CONFIRM_TIMEOUT_MS,
             )
         }
@@ -966,7 +966,8 @@ class SafetyOverlayManager(
             activeConfirmDeferred?.complete(false)
             dismissConfirmCardInternal()
             val useMainBubble = confirm.approvalKind == ApprovalKind.CALL ||
-                confirm.approvalKind == ApprovalKind.MESSAGE
+                confirm.approvalKind == ApprovalKind.MESSAGE ||
+                confirm.approvalKind == ApprovalKind.SIGN_IN
             val statusBadge = if (useMainBubble) {
                 showInlineBubbleApprovalInternal(
                     confirm = confirm.copy(voiceApprovalEligible = allowReadoutAndVoice, fingerprint = dedupeKey),
@@ -1003,7 +1004,7 @@ class SafetyOverlayManager(
                         approvalController.markReadoutFinished(challenge.challengeId)
                         Log.i(TAG, "TIMING approval: id=$shortId event=readout_done mode=tts elapsed=${System.currentTimeMillis() - requestStartMs}ms")
                         statusBadge?.invoke(
-                            "Say \"Allow\", \"Send\", \"Yes\", \"Haan\" or \"Bhej do\" (20s)",
+                            "Say \"Yes\", \"Go ahead\", \"Send\" or \"Haan bhej do\" (20s)",
                             System.currentTimeMillis() + VoiceApprovalController.VOICE_CONFIRM_TIMEOUT_MS,
                         )
                     },
@@ -1800,6 +1801,7 @@ class SafetyOverlayManager(
                 text = when (confirm.approvalKind) {
                     ApprovalKind.CALL -> "Confirm call?"
                     ApprovalKind.MESSAGE -> "Confirm message?"
+                    ApprovalKind.SIGN_IN -> "Confirm sign-in?"
                     ApprovalKind.OTHER -> "Confirm action?"
                 }
                 setTextColor(palette.textPrimary)
@@ -2856,6 +2858,7 @@ class SafetyOverlayManager(
             text = when (confirm.approvalKind) {
                 ApprovalKind.CALL -> "Confirm call?"
                 ApprovalKind.MESSAGE -> "Confirm message?"
+                ApprovalKind.SIGN_IN -> "Confirm sign-in?"
                 ApprovalKind.OTHER -> "Confirm action?"
             }
             setTextColor(palette.textPrimary)
