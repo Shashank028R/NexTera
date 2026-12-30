@@ -194,4 +194,33 @@ class PdfEditorTest {
         for (i in 0 until 120) withTextPixels[i] = 0xFF111111.toInt()
         assertTrue(HtmlToPdfRenderer.hasVisibleContentPixels(withTextPixels))
     }
+
+    @Test
+    fun sanitizerInjectsViewportAndFullWidthOverrideEvenOnFullHtmlDocs() {
+        val aiHtml = """
+            <!DOCTYPE html>
+            <html>
+            <head><style>body { width: 210mm; max-width: 780px; margin: 0; }</style></head>
+            <body><h1>हिंदी चालान</h1><table><tr><td>Item</td><td>₹1,500</td></tr></table></body>
+            </html>
+        """.trimIndent()
+        val safe = HtmlSanitizer.sanitize(aiHtml)
+        assertTrue(safe.contains("name=\"viewport\""))
+        assertTrue(safe.contains("box-sizing: border-box"))
+        assertTrue(safe.contains("nextera-print-override"))
+        assertTrue(safe.contains("width: 100% !important"))
+        assertTrue(safe.contains("Noto Sans Devanagari"))
+    }
+
+    @Test
+    fun a4RenderMetricsStayConsistentAcrossDeviceDensities() {
+        for (d in listOf(2.0f, 2.625f, 3.0f, 3.5f)) {
+            val m = HtmlToPdfRenderer.computeA4RenderMetrics(density = d)
+            // Scaled slice height must match A4 1190x1684 aspect ratio within 3 px on every phone DPI.
+            val scaledH = m.sliceHeightPx * m.bmpScale
+            assertTrue("Expected ~1684px for density=$d, got $scaledH", kotlin.math.abs(scaledH - 1684f) <= 3f)
+            assertEquals(1190, m.bmpTargetW)
+            assertEquals(1684, m.bmpTargetH)
+        }
+    }
 }

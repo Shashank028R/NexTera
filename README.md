@@ -8,6 +8,12 @@
 
 <br /><br />
 
+<a href="https://github.com/Shashank028R/NexTera/raw/main/releases/NexTera-v0.1.0.apk">
+  <img src="https://img.shields.io/badge/DOWNLOAD%20APK-v0.1.0%20(Android%2014%2B%20%E2%80%A2%20~11%20MB)-10B981?style=for-the-badge&logo=android&logoColor=white" alt="Download NexTera v0.1.0 APK" />
+</a>
+
+<br /><br />
+
 <!-- App & Language Logos (Colorful Shields) -->
 ![Android](https://img.shields.io/badge/Android%2014%2B-3DDC84?style=for-the-badge&logo=android&logoColor=000000)
 ![Kotlin](https://img.shields.io/badge/Kotlin%202.1-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)

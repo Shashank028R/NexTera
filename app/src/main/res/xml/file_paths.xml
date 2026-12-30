@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="tts_share" path="tts_share/" />
+    <cache-path name="pdf_editor" path="pdf_editor/" />
     <external-path name="external_files" path="." />
 </paths>

@@ -137,15 +137,18 @@ fun PdfEditorScreen(
     val formDrafts = remember { mutableStateMapOf<String, String>() }
 
     fun openPdfFile(file: File) {
-        runCatching {
+        try {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/pdf")
+                clipData = android.content.ClipData.newRawUri(file.name, uri)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(viewIntent)
-        }.onFailure {
+        } catch (_: android.content.ActivityNotFoundException) {
             scope.launch { snackbarHostState.showSnackbar("No PDF viewer app found.") }
+        } catch (e: Exception) {
+            scope.launch { snackbarHostState.showSnackbar("Could not open PDF: ${e.message ?: e.javaClass.simpleName}") }
         }
     }
 
