@@ -1,9 +1,14 @@
 package com.sarthi.app.pdfeditor
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.pdf.PdfDocument
+import android.graphics.pdf.PdfRenderer
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.view.View
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -14,6 +19,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -24,10 +30,14 @@ import kotlin.coroutines.resumeWithException
  */
 object HtmlSanitizer {
     private val SCRIPT_BLOCK = Regex("""<script\b[^>]*>.*?</script>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val STYLE_BLOCK = Regex("""<style\b[^>]*>.*?</style>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val HTML_COMMENT = Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL)
+    private val HTML_TAG = Regex("""<[^>]+>""")
     private val DANGEROUS_BLOCK = Regex("""<(?:iframe|object|embed|applet|frame|frameset)\b[^>]*>.*?</(?:iframe|object|embed|applet|frame|frameset)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val DANGEROUS_SELF = Regex("""<(?:iframe|object|embed|applet|frame|base|meta\s+http-equiv)\b[^>]*/?>""", RegexOption.IGNORE_CASE)
     private val EVENT_HANDLER = Regex("""\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", RegexOption.IGNORE_CASE)
     private val JS_HREF = Regex("""(href|src)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')""", RegexOption.IGNORE_CASE)
+    private val VISUAL_TAG = Regex("""<(?:img|svg|canvas|hr)\b""", RegexOption.IGNORE_CASE)
 
     const val PRINT_SAFE_STYLE: String = """
         @page { size: A4; margin: 16mm; }
@@ -46,8 +56,25 @@ object HtmlSanitizer {
         table { border-collapse: collapse; width: 100%; margin: 12px 0; }
         th, td { border: 1px solid #cccccc; padding: 7px 9px; text-align: left; }
         tr, img, pre, blockquote { break-inside: avoid; page-break-inside: avoid; }
-        .page-break { break-before: page; page-break-before: always; height: 1px; }
+        .page-break { break-before: page; page-break-before: always; height: 1px; margin-top: 24px; }
     """
+
+    /**
+     * Rejects empty, whitespace-only, comment-only, or style/script-only AI HTML output
+     * before we attempt to render a PDF.
+     */
+    fun hasMeaningfulContent(html: String): Boolean {
+        if (html.isBlank()) return false
+        var stripped = SCRIPT_BLOCK.replace(html, "")
+        stripped = STYLE_BLOCK.replace(stripped, "")
+        stripped = HTML_COMMENT.replace(stripped, "")
+        if (VISUAL_TAG.containsMatchIn(stripped)) return true
+        val visibleText = HTML_TAG.replace(stripped, " ")
+            .replace("&nbsp;", " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        return visibleText.length >= 3 || (visibleText.isNotEmpty() && stripped.contains("<table", ignoreCase = true))
+    }
 
     fun buildCreatePdfPrompt(promptOrContent: String): String = """
         Create a clean, well-structured, printable A4 HTML+CSS document from the user's request or pasted content below.
@@ -111,12 +138,93 @@ object HtmlSanitizer {
     }
 }
 
+data class PdfVerificationResult(
+    val isValid: Boolean,
+    val pageCount: Int,
+    val nonEmptyPages: Int,
+    val byteSize: Long,
+    val errorReason: String? = null,
+)
+
 /**
- * Renders sanitized HTML locally into a crisp multi-page vector PDF using Android's built-in
- * WebView + `android.graphics.pdf.PdfDocument` (zero external dependencies, JS & network disabled).
- * Supports Devanagari/Hindi shaping natively via Android's HarfBuzz + Noto Sans Devanagari fonts.
+ * Reliable local HTML → multi-page vector/software PDF renderer:
+ * - Calls `WebView.enableSlowWholeDocumentDraw()` before creating WebView.
+ * - Uses `LAYER_TYPE_SOFTWARE` so unattached WebViews render full DOM + Hindi HarfBuzz shaping
+ *   + tables + inline SVG/data-URI images onto `Canvas` (never blank GPU compositor frames!).
+ * - Waits for `WebView.postVisualStateCallback(...)` instead of a blind `220ms` delay.
+ * - Verifies rendered PDF pages via `PdfRenderer` pixel check and deletes blank output files.
  */
 object HtmlToPdfRenderer {
+
+    private val wholeDocDrawEnabled = AtomicBoolean(false)
+
+    /** Pure-Kotlin helper checking whether a sampled ARGB buffer contains visible non-white pixels. */
+    fun hasVisibleContentPixels(argbPixels: IntArray, minNonWhiteRatio: Double = 0.0005): Boolean {
+        if (argbPixels.isEmpty()) return false
+        var nonWhite = 0
+        for (px in argbPixels) {
+            val a = (px ushr 24) and 0xFF
+            if (a < 20) continue
+            val r = (px ushr 16) and 0xFF
+            val g = (px ushr 8) and 0xFF
+            val b = px and 0xFF
+            if (r < 245 || g < 245 || b < 245) nonWhite++
+        }
+        return (nonWhite.toDouble() / argbPixels.size.toDouble()) >= minNonWhiteRatio
+    }
+
+    /** Verifies on-device that [file] exists, is non-empty, and has visible rendered content. */
+    fun verifyPdfHasVisibleContent(file: File, maxPagesToCheck: Int = 10): PdfVerificationResult {
+        if (!file.exists() || file.length() <= 0L) {
+            return PdfVerificationResult(false, 0, 0, 0L, "PDF file is empty or missing.")
+        }
+        return runCatching {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    val count = renderer.pageCount
+                    if (count <= 0) {
+                        return@use PdfVerificationResult(false, 0, 0, file.length(), "PDF has zero pages.")
+                    }
+                    var nonEmpty = 0
+                    val checkCount = count.coerceAtMost(maxPagesToCheck)
+                    for (i in 0 until checkCount) {
+                        renderer.openPage(i).use { page ->
+                            val w = 240
+                            val h = ((page.height.toFloat() / page.width.coerceAtLeast(1)) * w).toInt().coerceIn(80, 600)
+                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            try {
+                                Canvas(bmp).drawColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                val pixels = IntArray(w * h)
+                                bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+                                if (hasVisibleContentPixels(pixels)) nonEmpty++
+                            } finally {
+                                bmp.recycle()
+                            }
+                        }
+                    }
+                    if (nonEmpty <= 0) {
+                        PdfVerificationResult(
+                            isValid = false,
+                            pageCount = count,
+                            nonEmptyPages = 0,
+                            byteSize = file.length(),
+                            errorReason = "Generated PDF appeared blank (no visible text or graphics detected).",
+                        )
+                    } else {
+                        PdfVerificationResult(
+                            isValid = true,
+                            pageCount = count,
+                            nonEmptyPages = nonEmpty,
+                            byteSize = file.length(),
+                        )
+                    }
+                }
+            }
+        }.getOrElse { e ->
+            PdfVerificationResult(false, 0, 0, file.length(), "Could not verify PDF: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
 
     suspend fun renderHtmlToPdf(
         context: Context,
@@ -125,11 +233,23 @@ object HtmlToPdfRenderer {
         pageWidthPt: Int = 595,  // A4 width
         pageHeightPt: Int = 842, // A4 height
     ): File = withContext(Dispatchers.Main) {
+        if (!HtmlSanitizer.hasMeaningfulContent(rawHtml)) {
+            throw IllegalArgumentException("AI returned empty or blank document content. Please add more detail and try again.")
+        }
         val safeHtml = HtmlSanitizer.sanitize(rawHtml)
         val renderWidthPx = (pageWidthPt * 2).coerceAtLeast(1000)
 
-        suspendCancellableCoroutine { cont ->
+        // MUST be called before creating the WebView instance so off-screen full-document draw works.
+        if (wholeDocDrawEnabled.compareAndSet(false, true)) {
+            runCatching { WebView.enableSlowWholeDocumentDraw() }
+        }
+
+        val rendered = suspendCancellableCoroutine<File> { cont ->
+            val mainHandler = Handler(Looper.getMainLooper())
+            val finished = AtomicBoolean(false)
+
             val webView = WebView(context.applicationContext).apply {
+                setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                 settings.javaScriptEnabled = false
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
@@ -138,10 +258,9 @@ object HtmlToPdfRenderer {
                 settings.defaultTextEncodingName = "UTF-8"
                 settings.loadWithOverviewMode = true
                 settings.useWideViewPort = true
-                setBackgroundColor(android.graphics.Color.WHITE)
+                setBackgroundColor(Color.WHITE)
             }
 
-            var finished = false
             fun cleanup() {
                 runCatching {
                     webView.stopLoading()
@@ -149,9 +268,81 @@ object HtmlToPdfRenderer {
                 }
             }
 
+            val safetyTimeout = Runnable {
+                if (finished.compareAndSet(false, true)) {
+                    cleanup()
+                    if (cont.isActive) {
+                        cont.resumeWithException(IllegalStateException("PDF rendering timed out waiting for WebView layout."))
+                    }
+                }
+            }
+            mainHandler.postDelayed(safetyTimeout, 10_000L)
+
+            fun performDraw() {
+                if (!finished.compareAndSet(false, true)) return
+                mainHandler.removeCallbacks(safetyTimeout)
+                try {
+                    val widthSpec = View.MeasureSpec.makeMeasureSpec(renderWidthPx, View.MeasureSpec.EXACTLY)
+                    val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                    webView.measure(widthSpec, heightSpec)
+                    val contentMeasuredH = webView.contentHeight * context.resources.displayMetrics.density
+                    val totalMeasuredH = maxOf(
+                        webView.measuredHeight,
+                        contentMeasuredH.toInt(),
+                        pageHeightPt,
+                    )
+                    webView.layout(0, 0, renderWidthPx, totalMeasuredH)
+
+                    val scale = pageWidthPt.toFloat() / renderWidthPx.toFloat()
+                    val sliceHeightPx = (pageHeightPt.toFloat() / scale).toInt().coerceAtLeast(1)
+                    val pageCount = ((totalMeasuredH + sliceHeightPx - 1) / sliceHeightPx).coerceIn(1, 40)
+
+                    // Rasterize via a software Canvas snapshot first so Blink commits 100% of software layers.
+                    val pdfDoc = PdfDocument()
+                    try {
+                        for (i in 0 until pageCount) {
+                            val info = PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, i + 1).create()
+                            val page = pdfDoc.startPage(info)
+                            val canvas = page.canvas
+                            canvas.drawColor(Color.WHITE)
+                            val pageBmp = Bitmap.createBitmap(
+                                pageWidthPt * 2,
+                                pageHeightPt * 2,
+                                Bitmap.Config.ARGB_8888,
+                            )
+                            try {
+                                val bmpCanvas = Canvas(pageBmp)
+                                bmpCanvas.drawColor(Color.WHITE)
+                                bmpCanvas.save()
+                                val bmpScale = (pageWidthPt * 2).toFloat() / renderWidthPx.toFloat()
+                                bmpCanvas.scale(bmpScale, bmpScale)
+                                bmpCanvas.translate(0f, -(i * sliceHeightPx).toFloat())
+                                webView.draw(bmpCanvas)
+                                bmpCanvas.restore()
+                                canvas.save()
+                                canvas.scale(0.5f, 0.5f)
+                                canvas.drawBitmap(pageBmp, 0f, 0f, null)
+                                canvas.restore()
+                            } finally {
+                                pageBmp.recycle()
+                            }
+                            pdfDoc.finishPage(page)
+                        }
+                        outputFile.outputStream().use { out -> pdfDoc.writeTo(out) }
+                    } finally {
+                        pdfDoc.close()
+                    }
+                    cleanup()
+                    if (cont.isActive) cont.resume(outputFile)
+                } catch (e: Exception) {
+                    cleanup()
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+            }
+
             cont.invokeOnCancellation {
-                if (!finished) {
-                    finished = true
+                if (finished.compareAndSet(false, true)) {
+                    mainHandler.removeCallbacks(safetyTimeout)
                     cleanup()
                 }
             }
@@ -164,50 +355,38 @@ object HtmlToPdfRenderer {
                     WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
 
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    if (finished) return
-                    Handler(Looper.getMainLooper()).postDelayed({
-                        if (finished) return@postDelayed
-                        finished = true
-                        try {
-                            val widthSpec = View.MeasureSpec.makeMeasureSpec(renderWidthPx, View.MeasureSpec.EXACTLY)
-                            val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-                            webView.measure(widthSpec, heightSpec)
-                            val totalMeasuredH = webView.measuredHeight.coerceAtLeast(pageHeightPt)
-                            webView.layout(0, 0, renderWidthPx, totalMeasuredH)
-
-                            val scale = pageWidthPt.toFloat() / renderWidthPx.toFloat()
-                            val sliceHeightPx = (pageHeightPt.toFloat() / scale).toInt().coerceAtLeast(1)
-                            val pageCount = ((totalMeasuredH + sliceHeightPx - 1) / sliceHeightPx).coerceIn(1, 40)
-
-                            val pdfDoc = PdfDocument()
-                            try {
-                                for (i in 0 until pageCount) {
-                                    val info = PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, i + 1).create()
-                                    val page = pdfDoc.startPage(info)
-                                    val canvas = page.canvas
-                                    canvas.drawColor(android.graphics.Color.WHITE)
-                                    canvas.save()
-                                    canvas.scale(scale, scale)
-                                    canvas.translate(0f, -(i * sliceHeightPx).toFloat())
-                                    webView.draw(canvas)
-                                    canvas.restore()
-                                    pdfDoc.finishPage(page)
-                                }
-                                outputFile.outputStream().use { out -> pdfDoc.writeTo(out) }
-                            } finally {
-                                pdfDoc.close()
+                    if (finished.get()) return
+                    // Measure once right away so Chromium computes layout before visual state callback.
+                    val widthSpec = View.MeasureSpec.makeMeasureSpec(renderWidthPx, View.MeasureSpec.EXACTLY)
+                    val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                    webView.measure(widthSpec, heightSpec)
+                    webView.layout(0, 0, renderWidthPx, webView.measuredHeight.coerceAtLeast(pageHeightPt))
+                    // Wait for Chromium's real visual-state readiness callback (no blind 220ms guess).
+                    webView.postVisualStateCallback(
+                        System.nanoTime(),
+                        object : WebView.VisualStateCallback() {
+                            override fun onComplete(requestId: Long) {
+                                performDraw()
                             }
-                            cleanup()
-                            if (cont.isActive) cont.resume(outputFile)
-                        } catch (e: Exception) {
-                            cleanup()
-                            if (cont.isActive) cont.resumeWithException(e)
-                        }
-                    }, 300L)
+                        },
+                    )
                 }
             }
 
-            webView.loadDataWithBaseURL(null, safeHtml, "text/html", "UTF-8", null)
+            // Pre-size WebView before loading so Chromium paints immediately against a valid viewport.
+            val widthSpec = View.MeasureSpec.makeMeasureSpec(renderWidthPx, View.MeasureSpec.EXACTLY)
+            val heightSpec = View.MeasureSpec.makeMeasureSpec(pageHeightPt * 2, View.MeasureSpec.EXACTLY)
+            webView.measure(widthSpec, heightSpec)
+            webView.layout(0, 0, renderWidthPx, pageHeightPt * 2)
+            webView.loadDataWithBaseURL("about:blank", safeHtml, "text/html", "UTF-8", null)
         }
+
+        // Verify the rendered PDF is NOT blank before returning success!
+        val check = withContext(Dispatchers.IO) { verifyPdfHasVisibleContent(rendered) }
+        if (!check.isValid) {
+            runCatching { rendered.delete() }
+            throw IllegalStateException(check.errorReason ?: "Generated PDF appeared blank.")
+        }
+        rendered
     }
 }

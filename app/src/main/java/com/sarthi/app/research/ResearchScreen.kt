@@ -3,45 +3,58 @@ package com.sarthi.app.research
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sarthi.app.ui.NexTeraColors
+import com.sarthi.app.ui.NexTeraFrostedTopBar
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ResearchScreen(
     uiState: ResearchUiState,
@@ -58,7 +71,9 @@ fun ResearchScreen(
     onOpenChromeSearch: (String) -> Unit,
     onBack: () -> Unit,
 ) {
+    val snackbarHostState = remember { SnackbarHostState() }
     var pendingExportReport by remember { mutableStateOf<ResearchReport?>(null) }
+    var showExportMenu by remember { mutableStateOf(false) }
 
     val mdLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/markdown"),
@@ -73,23 +88,32 @@ fun ResearchScreen(
         if (uri != null && r != null) onExportPdf(r, uri)
     }
 
+    LaunchedEffect(uiState.notice) {
+        val note = uiState.notice
+        if (!note.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(note)
+        }
+    }
+
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xBB000000),
-                    scrolledContainerColor = Color(0xEE000000),
-                ),
-                title = { Text(if (uiState.selectedReport != null) "Report" else "Research") },
-                navigationIcon = {
-                    TextButton(
-                        onClick = {
-                            if (uiState.selectedReport != null) onSelectReport(null) else onBack()
-                        },
-                    ) { Text("Back") }
+            NexTeraFrostedTopBar(
+                title = if (uiState.selectedReport != null) "Report" else "Research",
+                onBack = {
+                    if (uiState.selectedReport != null) onSelectReport(null) else onBack()
                 },
             )
+        },
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = Color(0xFF1A1A1A),
+                    contentColor = Color.White,
+                    actionColor = Color.White,
+                )
+            }
         },
     ) { innerPadding ->
         val activeReport = uiState.selectedReport
@@ -107,65 +131,111 @@ fun ResearchScreen(
                         activeReport.topic,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
+                        color = Color.White,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        "Status: ${activeReport.status} • Requests: ${activeReport.requestsUsed}/${activeReport.requestBudget} • Read-only",
+                        "${activeReport.status} • ${activeReport.requestsUsed}/${activeReport.requestBudget} reqs • Read-only",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = NexTeraColors.TextSecondary,
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(Modifier.height(10.dp))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                pendingExportReport = activeReport
+                                val safeName = activeReport.topic.take(24).replace(Regex("""[^\w]+"""), "_")
+                                pdfLauncher.launch("nextera_research_$safeName.pdf")
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("Save PDF", maxLines = 1, softWrap = false) }
                         OutlinedButton(
                             onClick = {
                                 pendingExportReport = activeReport
                                 val safeName = activeReport.topic.take(24).replace(Regex("""[^\w]+"""), "_")
                                 mdLauncher.launch("nextera_research_$safeName.md")
                             },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Export .md") }
-                        OutlinedButton(
-                            onClick = {
-                                pendingExportReport = activeReport
-                                val safeName = activeReport.topic.take(24).replace(Regex("""[^\w]+"""), "_")
-                                pdfLauncher.launch("nextera_research_$safeName.pdf")
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Export .pdf") }
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("Save MD", maxLines = 1, softWrap = false) }
+                        Box {
+                            OutlinedButton(
+                                onClick = { showExportMenu = true },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("More", maxLines = 1, softWrap = false) }
+                            DropdownMenu(
+                                expanded = showExportMenu,
+                                onDismissRequest = { showExportMenu = false },
+                                modifier = Modifier.background(Color(0xF5141414)),
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Delete report", color = NexTeraColors.IndicatorRed) },
+                                    onClick = {
+                                        showExportMenu = false
+                                        onDeleteReport(activeReport.id)
+                                        onSelectReport(null)
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = NexTeraColors.SurfaceCard,
+                        border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Summary", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(activeReport.synthesis, style = MaterialTheme.typography.bodyMedium)
+                            Text("Summary", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text(activeReport.synthesis, style = MaterialTheme.typography.bodyMedium, color = Color.White)
                         }
                     }
                 }
                 items(activeReport.findings) { finding ->
-                    Card(
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = NexTeraColors.SurfaceCard,
+                        border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(finding.question, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(finding.summary, style = MaterialTheme.typography.bodyMedium)
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(finding.question, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text(finding.summary, style = MaterialTheme.typography.bodyMedium, color = NexTeraColors.TextSecondary)
                             if (finding.sources.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     finding.sources.forEach { src ->
-                                        OutlinedButton(onClick = { onOpenUrl(src.uri) }) {
-                                            Text("↗ ${src.title}", style = MaterialTheme.typography.labelSmall)
+                                        OutlinedButton(
+                                            onClick = { onOpenUrl(src.uri) },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) {
+                                            Text(
+                                                "↗ ${src.title}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
                                     }
                                 }
                             }
                             if (finding.fallbackBrowserOnly) {
-                                OutlinedButton(onClick = { onOpenChromeSearch(finding.question) }) {
-                                    Text("Open in Chrome ↗")
+                                OutlinedButton(
+                                    onClick = { onOpenChromeSearch(finding.question) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("Open Chrome", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -173,23 +243,30 @@ fun ResearchScreen(
                 }
                 if (activeReport.disagreements.isNotBlank()) {
                     item {
-                        Card(
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = NexTeraColors.SurfaceCard,
+                            border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
                             modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Disagreements", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text(activeReport.disagreements, style = MaterialTheme.typography.bodyMedium)
+                                Text("Disagreements", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                Text(activeReport.disagreements, style = MaterialTheme.typography.bodyMedium, color = NexTeraColors.TextSecondary)
                             }
                         }
                     }
                 }
                 if (activeReport.unknowns.isNotBlank()) {
                     item {
-                        Card(modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = NexTeraColors.SurfaceCard,
+                            border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Unknowns & Gaps", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text(activeReport.unknowns, style = MaterialTheme.typography.bodyMedium)
+                                Text("Unknowns & Gaps", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                Text(activeReport.unknowns, style = MaterialTheme.typography.bodyMedium, color = NexTeraColors.TextSecondary)
                             }
                         }
                     }
@@ -205,85 +282,107 @@ fun ResearchScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Read-only deep research", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = NexTeraColors.SurfaceCard,
+                        border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Deep web research", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Color.White)
                             OutlinedTextField(
                                 value = uiState.topicInput,
                                 onValueChange = onTopicChanged,
-                                label = { Text("Research topic") },
-                                placeholder = { Text("e.g., Best laptops for CSE students in India") },
+                                label = { Text("Topic") },
+                                placeholder = { Text("e.g., Best laptops for CSE students") },
                                 enabled = !uiState.isRunning,
-                                maxLines = 2,
+                                maxLines = 3,
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Text(
-                                "Sub-questions: ${uiState.questionCount} • Max budget: ${uiState.budgetRequests} API requests (today: $dailyRequestCount)",
+                                "Questions: ${uiState.questionCount} • Budget: ${uiState.budgetRequests} reqs (today: $dailyRequestCount)",
                                 style = MaterialTheme.typography.labelMedium,
+                                color = NexTeraColors.TextSecondary,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 for (n in listOf(2, 3, 4, 5)) {
                                     OutlinedButton(
                                         onClick = { onQuestionCountChanged(n) },
                                         enabled = !uiState.isRunning,
-                                        modifier = Modifier.weight(1f),
+                                        border = BorderStroke(1.dp, if (uiState.questionCount == n) Color.White else NexTeraColors.BorderSubtle),
+                                        modifier = Modifier.heightIn(min = 48.dp),
                                     ) {
-                                        Text(if (uiState.questionCount == n) "✓ $n" else "$n")
+                                        Text("$n", maxLines = 1, softWrap = false, color = if (uiState.questionCount == n) Color.White else NexTeraColors.TextSecondary)
                                     }
                                 }
                             }
                             Text(
                                 text = ResearchBudget.QUOTA_DISCLOSURE,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = "Safety: Research is strictly read-only. Web content can never trigger phone actions, messages, or purchases.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = NexTeraColors.TextSecondary,
                             )
                             if (uiState.isRunning) {
                                 LinearProgressIndicator(
                                     progress = {
-                                        (uiState.usedRequests.toFloat() / uiState.budgetRequests.coerceAtLeast(1))
-                                            .coerceIn(0f, 1f)
+                                        (uiState.usedRequests.toFloat() / uiState.budgetRequests.coerceAtLeast(1)).coerceIn(0f, 1f)
                                     },
+                                    color = Color.White,
+                                    trackColor = Color(0xFF2A2A2A),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
-                                Text(uiState.progressText, style = MaterialTheme.typography.bodySmall)
-                                Button(onClick = onCancelResearch, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Cancel research")
-                                }
-                            } else {
+                                Text(uiState.progressText, style = MaterialTheme.typography.bodySmall, color = NexTeraColors.TextSecondary)
+                            }
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 Button(
                                     onClick = onStartResearch,
-                                    enabled = uiState.topicInput.isNotBlank(),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = uiState.topicInput.isNotBlank() && !uiState.isRunning,
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
-                                    Text("Start research (≤ ${uiState.budgetRequests} requests)")
+                                    if (uiState.isRunning) {
+                                        CircularProgressIndicator(strokeWidth = 2.dp, color = Color.Black, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Researching…", maxLines = 1, softWrap = false)
+                                    } else {
+                                        Text("Research", maxLines = 1, softWrap = false)
+                                    }
                                 }
-                            }
-                            uiState.notice?.let { note ->
-                                Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                                if (uiState.isRunning) {
+                                    OutlinedButton(
+                                        onClick = onCancelResearch,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) { Text("Cancel", maxLines = 1, softWrap = false) }
+                                }
                             }
                         }
                     }
                 }
                 if (uiState.reports.isNotEmpty()) {
                     item {
-                        Text("Saved reports", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("Saved reports", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Color.White)
                     }
                     items(uiState.reports, key = { it.id }) { report ->
-                        Card(
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = NexTeraColors.SurfaceCard,
+                            border = BorderStroke(1.dp, NexTeraColors.BorderSubtle),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onSelectReport(report) },
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
@@ -291,17 +390,21 @@ fun ResearchScreen(
                                         report.topic,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        "${report.status} • ${report.citations.size} citations • ${report.requestsUsed}/${report.requestBudget} reqs",
+                                        "${report.status} • ${report.citations.size} sources",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = NexTeraColors.TextSecondary,
                                     )
                                 }
-                                TextButton(onClick = { onDeleteReport(report.id) }) {
-                                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                                TextButton(
+                                    onClick = { onDeleteReport(report.id) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("Delete", color = NexTeraColors.IndicatorRed, maxLines = 1, softWrap = false)
                                 }
                             }
                         }

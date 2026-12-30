@@ -177,4 +177,21 @@ class PdfEditorTest {
         assertTrue(prompt.contains("page-break"))
         assertTrue(prompt.contains("2 page Hindi invoice with ₹500"))
     }
+
+    @Test
+    fun rejectsEmptyHtmlAndDetectsBlankVsVisiblePdfPixels() {
+        assertTrue(!HtmlSanitizer.hasMeaningfulContent(""))
+        assertTrue(!HtmlSanitizer.hasMeaningfulContent("   <html><head><style>body{color:red}</style></head><body><!-- comment --></body></html>"))
+        assertTrue(!HtmlSanitizer.hasMeaningfulContent("<script>alert(1)</script>"))
+        assertTrue(HtmlSanitizer.hasMeaningfulContent("<p>हिंदी चालान</p>"))
+        assertTrue(HtmlSanitizer.hasMeaningfulContent("<table><tr><td>A</td></tr></table>"))
+        assertTrue(HtmlSanitizer.hasMeaningfulContent("<img src=\"data:image/png;base64,abc\" />"))
+
+        val allWhite = IntArray(10_000) { 0xFFFFFFFF.toInt() }
+        assertTrue(!HtmlToPdfRenderer.hasVisibleContentPixels(allWhite))
+
+        val withTextPixels = IntArray(10_000) { 0xFFFFFFFF.toInt() }
+        for (i in 0 until 120) withTextPixels[i] = 0xFF111111.toInt()
+        assertTrue(HtmlToPdfRenderer.hasVisibleContentPixels(withTextPixels))
+    }
 }

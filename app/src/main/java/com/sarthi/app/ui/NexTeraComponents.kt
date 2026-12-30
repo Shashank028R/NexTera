@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -87,6 +89,73 @@ fun rememberReducedMotion(): Boolean {
 }
 
 fun supportsBackdropBlur(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+/**
+ * Monochrome frosted-glass top header bar for secondary screens (Research, Routines, Reminders, PDF).
+ * Blurs ONLY the backdrop layer on API 31+ (keeps text/buttons razor sharp), with a solid dark fallback.
+ */
+@Composable
+fun NexTeraFrostedTopBar(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    trailing: @Composable (() -> Unit)? = null,
+) {
+    val reducedMotion = rememberReducedMotion()
+    val useBlurLayer = supportsBackdropBlur() && !reducedMotion
+    val bgColor = if (useBlurLayer) Color(0xC80C0C0F) else Color(0xF50A0A0A)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .statusBarsPadding(),
+    ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(bgColor)
+                .then(if (useBlurLayer) Modifier.blur(12.dp) else Modifier),
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = Color.Transparent,
+            border = BorderStroke(0.5.dp, Color(0x2EFFFFFF)),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    TextButton(
+                        onClick = onBack,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            "Back",
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                trailing?.invoke()
+            }
+        }
+    }
+}
 
 @Composable
 fun NexTeraLineIcon(
